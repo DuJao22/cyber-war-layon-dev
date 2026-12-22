@@ -1,0 +1,6 @@
+{
+  "name": "CYBER WAR — Treinamento em cibersegurança",
+  "description": "Simulação educacional e gamificada de treinamento em cibersegurança (Red Team, Blue Team e Terminal interativo), 100% local e fictícia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
