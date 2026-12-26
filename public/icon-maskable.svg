@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Full-bleed solid background for maskable safe zone -->
+  <rect width="512" height="512" fill="#0A0D0A"/>
+  <!-- Shield centered inside 72% safe circle (14% padding each side) -->
+  <g transform="translate(256 256) scale(0.76) translate(-256 -256)">
+    <path d="M256 84 L392 138 V252 C392 338 334 402 256 432 C178 402 120 338 120 252 V138 Z" fill="#0F1812" stroke="#00FF88" stroke-width="20" stroke-linejoin="round"/>
+    <path d="M188 212 L248 258 L188 304" fill="none" stroke="#00FF88" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="268" y1="302" x2="328" y2="302" stroke="#00FF88" stroke-width="26" stroke-linecap="round"/>
+  </g>
+</svg>

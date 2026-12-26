@@ -54,7 +54,7 @@ export function MissionCompleteModal({
           </div>
           <div className="rounded-lg bg-[#141E16] border border-[#00FF88]/20 p-3">
             <div className="text-[11px] text-[#8BA393]">Patente atual</div>
-            <div className="mt-1 text-sm font-bold text-[#E6F4EA] truncate">
+            <div className="mt-1 text-xs sm:text-sm font-bold text-[#E6F4EA] leading-snug break-words">
               {event.newRank.name}
             </div>
           </div>

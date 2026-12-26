@@ -119,7 +119,7 @@ export function RankingView({progress}: RankingViewProps) {
                     <span className="text-[#00FF88] font-medium ml-1.5">(você)</span>
                   )}
                 </div>
-                <div className="text-[11px] text-[#8BA393] truncate">{rankName}</div>
+                <div className="text-[11px] text-[#8BA393] leading-snug break-words">{rankName}</div>
                 <div className="mt-1 text-sm font-bold text-[#00FF88] tabular-nums">
                   {entry.xp} XP
                 </div>
@@ -135,10 +135,10 @@ export function RankingView({progress}: RankingViewProps) {
           <table className="w-full text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-[#00FF88]/15 bg-[#0C120D] text-[#8BA393]">
-                <th scope="col" className="py-3 px-3 sm:px-4 font-medium w-16">
+                <th scope="col" className="py-3 px-2.5 sm:px-4 font-medium w-12 sm:w-16">
                   Pos.
                 </th>
-                <th scope="col" className="py-3 px-3 sm:px-4 font-medium">
+                <th scope="col" className="py-3 px-2.5 sm:px-4 font-medium">
                   Operador
                 </th>
                 <th
@@ -147,7 +147,7 @@ export function RankingView({progress}: RankingViewProps) {
                 >
                   Patente
                 </th>
-                <th scope="col" className="py-3 px-3 sm:px-4 font-medium text-right">
+                <th scope="col" className="py-3 px-2.5 sm:px-4 font-medium text-right">
                   XP
                 </th>
               </tr>
@@ -166,14 +166,14 @@ export function RankingView({progress}: RankingViewProps) {
                         : 'hover:bg-[#00FF88]/5 text-[#E6F4EA]'
                     }`}
                   >
-                    <td className="py-3 px-3 sm:px-4">
+                    <td className="py-3 px-2.5 sm:px-4">
                       <RankBadge pos={pos} />
                     </td>
-                    <td className="py-3 px-3 sm:px-4">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                    <td className="py-3 px-2.5 sm:px-4">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
                           aria-hidden="true"
-                          className={`w-8 h-8 rounded-lg border text-[11px] font-bold flex items-center justify-center shrink-0 ${getAvatarTone(
+                          className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border text-[10.5px] sm:text-[11px] font-bold flex items-center justify-center shrink-0 ${getAvatarTone(
                             pos,
                             entry.isUser
                           )}`}
@@ -181,7 +181,7 @@ export function RankingView({progress}: RankingViewProps) {
                           {initials}
                         </span>
                         <div className="min-w-0">
-                          <span className="truncate block">
+                          <span className="block break-words leading-snug">
                             {entry.name}
                             {entry.isUser && (
                               <span className="text-[11px] font-normal text-[#B8D4C2] ml-1.5 hidden sm:inline">
@@ -189,21 +189,21 @@ export function RankingView({progress}: RankingViewProps) {
                               </span>
                             )}
                           </span>
-                          <span className="text-[11px] font-normal text-[#8BA393] sm:hidden truncate block">
+                          <span className="text-[10.5px] font-normal text-[#8BA393] sm:hidden block leading-snug break-words">
                             {entryRank}
                           </span>
                         </div>
                       </div>
                     </td>
                     <td
-                      className={`py-3 px-3 sm:px-4 text-xs font-normal hidden sm:table-cell ${
+                      className={`py-3 px-3 sm:px-4 text-xs font-normal hidden sm:table-cell leading-snug ${
                         entry.isUser ? 'text-[#B8D4C2]' : 'text-[#8BA393]'
                       }`}
                     >
                       {entryRank}
                     </td>
                     <td
-                      className={`py-3 px-3 sm:px-4 text-right tabular-nums whitespace-nowrap font-semibold ${
+                      className={`py-3 px-2.5 sm:px-4 text-right tabular-nums whitespace-nowrap font-semibold ${
                         entry.isUser ? 'text-[#00FF88]' : 'text-[#E6F4EA]'
                       }`}
                     >

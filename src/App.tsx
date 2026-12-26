@@ -18,6 +18,7 @@ import {
   clearProgress,
   createInitialProgress,
   formatTime,
+  getNextAvailableMission,
   getRankForXp,
   isMissionUnlocked,
   loadProgress,
@@ -30,9 +31,11 @@ import {
 import {Layout} from './components/Layout';
 import {ToastStack} from './components/ToastStack';
 import {MissionCompleteModal} from './components/MissionCompleteModal';
+import {TutorialInviteModal} from './components/TutorialInviteModal';
 import {DashboardView} from './components/DashboardView';
 import {TerminalView} from './components/TerminalView';
 import {MissionsView} from './components/MissionsView';
+import {TutorialView} from './components/TutorialView';
 import {RedTeamView} from './components/RedTeamView';
 import {BlueTeamView} from './components/BlueTeamView';
 import {RankingView} from './components/RankingView';
@@ -44,8 +47,7 @@ function createWelcomeEntries(): TerminalEntry[] {
       id: 'welcome-1',
       type: 'info',
       timestamp: formatTime(),
-      text: `CYBER WAR — Terminal Interativo Simulado (100% isolado no navegador)
-Digite "help" para listar os comandos autorizados ou clique em uma sugestão abaixo.`,
+      text: 'Sessão local pronta. Digite "help" para listar os comandos autorizados.',
     },
   ];
 }
@@ -60,6 +62,12 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [missionModal, setMissionModal] = useState<MissionCompletionEvent | null>(null);
   const entryCounterRef = useRef(1);
+
+  const showTutorialInvite =
+    !progress.tutorialInviteDismissed &&
+    progress.commandsExecuted === 0 &&
+    progress.completedMissions.length === 0 &&
+    activeView === 'dashboard';
 
   const nextId = (prefix: string) => {
     entryCounterRef.current += 1;
@@ -83,10 +91,11 @@ export default function App() {
       variant: ToastMessage['variant'] = 'green'
     ) => {
       const id = nextId('toast');
-      setToasts((prev) => [...prev.slice(-3), {id, title, description, variant}]);
+      // Cap visible toasts strictly to 2 at a time
+      setToasts((prev) => [...prev.slice(-1), {id, title, description, variant}]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4600);
+      }, 3600);
     },
     []
   );
@@ -148,15 +157,38 @@ export default function App() {
       unlockedIds.forEach((achId) => {
         const def = ACHIEVEMENTS.find((a) => a.id === achId);
         if (def) {
-          pushToast(
-            `Conquista desbloqueada: ${def.title}`,
-            def.description,
-            'amber'
-          );
+          pushToast(`Conquista: ${def.title}`, def.description, 'amber');
         }
       });
     },
     [pushToast]
+  );
+
+  const handleDismissTutorialInvite = useCallback(() => {
+    commitProgress({
+      ...progressRef.current,
+      tutorialInviteDismissed: true,
+    });
+  }, [commitProgress]);
+
+  const handleOpenTutorialFromInvite = useCallback(() => {
+    commitProgress({
+      ...progressRef.current,
+      tutorialInviteDismissed: true,
+    });
+    setActiveView('tutorial');
+  }, [commitProgress]);
+
+  const handleToggleReadTutorialModule = useCallback(
+    (moduleId: string) => {
+      const prev = progressRef.current;
+      const already = prev.tutorialReadModules.includes(moduleId);
+      const nextRead = already
+        ? prev.tutorialReadModules.filter((id) => id !== moduleId)
+        : [...prev.tutorialReadModules, moduleId];
+      commitProgress({...prev, tutorialReadModules: nextRead});
+    },
+    [commitProgress]
   );
 
   const handleStartMission = useCallback(
@@ -200,6 +232,21 @@ export default function App() {
     [appendTerminalEntries, commitProgress]
   );
 
+  const handlePracticeFromTutorial = useCallback(
+    (view: ViewId, missionId?: string) => {
+      if (missionId) {
+        const current = progressRef.current;
+        const mission = MISSIONS.find((m) => m.id === missionId);
+        if (mission && isMissionUnlocked(mission, current.completedMissions)) {
+          handleStartMission(missionId);
+          return;
+        }
+      }
+      setActiveView(view);
+    },
+    [handleStartMission]
+  );
+
   const handleClearActiveMission = useCallback(() => {
     commitProgress({...progressRef.current, activeMissionId: null});
   }, [commitProgress]);
@@ -212,6 +259,8 @@ export default function App() {
       const prev = progressRef.current;
       const result = executeTerminalCommand(trimmed, prev);
 
+      const newLines: Array<{type: TerminalEntry['type']; text: string}> = [];
+
       if (result.clear) {
         setTerminalEntries([
           {
@@ -222,10 +271,7 @@ export default function App() {
           },
         ]);
       } else {
-        appendTerminalEntries([
-          {type: 'command', text: trimmed},
-          ...result.outputs,
-        ]);
+        newLines.push({type: 'command', text: trimmed}, ...result.outputs);
       }
 
       const nextHistory = [...prev.commandHistory, trimmed].slice(-50);
@@ -305,6 +351,26 @@ export default function App() {
             };
           }
         }
+      } else if (
+        result.recognized &&
+        !result.clear &&
+        prev.completedMissions.length < MISSIONS.length
+      ) {
+        // Warn clearly when user types a command from the next available mission without starting it
+        const nextMission = getNextAvailableMission(prev.completedMissions, null);
+        const matchesNextMission = nextMission.steps.some(
+          (s) => s.command.toLowerCase() === result.normalizedCommand
+        );
+        if (matchesNextMission) {
+          newLines.push({
+            type: 'warn',
+            text: `Aviso: Inicie a missão ${nextMission.number} ("${nextMission.title}") para o comando contar no checklist e liberar +${nextMission.xpReward} XP.`,
+          });
+        }
+      }
+
+      if (newLines.length > 0) {
+        appendTerminalEntries(newLines);
       }
 
       const candidate: GameProgress = {
@@ -325,8 +391,8 @@ export default function App() {
 
       if (blockedAnomalyToast) {
         pushToast(
-          'Origem anômala bloqueada',
-          `192.168.1.66 bloqueada no firewall (+${BLUE_TEAM_BLOCK_XP} XP).`,
+          'Origem bloqueada',
+          `192.168.1.66 isolada (+${BLUE_TEAM_BLOCK_XP} XP).`,
           'blue'
         );
       }
@@ -339,13 +405,13 @@ export default function App() {
         appendTerminalEntries([
           {
             type: 'success',
-            text: `✔ Missão ${completedEvent.mission.number} concluída (${completedEvent.mission.title})! Recompensa: +${completedEvent.xpEarned} XP.`,
+            text: `✔ Missão ${completedEvent.mission.number} concluída! +${completedEvent.xpEarned} XP.`,
           },
         ]);
         setMissionModal(completedEvent);
         pushToast(
           `Missão ${completedEvent.mission.number} concluída`,
-          `+${completedEvent.xpEarned} XP adicionados ao seu perfil.`,
+          `+${completedEvent.xpEarned} XP ganhos.`,
           'green'
         );
       }
@@ -365,7 +431,7 @@ export default function App() {
     commitProgress({...progressRef.current, redTeamScanned: true});
     pushToast(
       'Varredura concluída',
-      `${RED_TEAM_VULNERABILITIES.length} vulnerabilidades fictícias encontradas em lab-web-01.`,
+      `${RED_TEAM_VULNERABILITIES.length} falhas fictícias encontradas.`,
       'red'
     );
   }, [commitProgress, pushToast]);
@@ -424,8 +490,8 @@ export default function App() {
 
     if (grantToast) {
       pushToast(
-        'Origem bloqueada no firewall',
-        `192.168.1.66 isolada com sucesso (+${BLUE_TEAM_BLOCK_XP} XP).`,
+        'Origem bloqueada',
+        `192.168.1.66 isolada (+${BLUE_TEAM_BLOCK_XP} XP).`,
         'blue'
       );
     }
@@ -467,8 +533,8 @@ export default function App() {
       );
       if (bonusToast) {
         pushToast(
-          'Checklist Blue Team concluído',
-          `Todas as correções aplicadas! Bônus extra: +${BLUE_TEAM_CHECKLIST_BONUS_XP} XP.`,
+          'Checklist Blue Team completo',
+          `Bônus extra: +${BLUE_TEAM_CHECKLIST_BONUS_XP} XP.`,
           'green'
         );
       }
@@ -484,11 +550,7 @@ export default function App() {
     setTerminalEntries(createWelcomeEntries());
     setMissionModal(null);
     setActiveView('dashboard');
-    pushToast(
-      'Progresso reiniciado',
-      'Você voltou para 0 XP na patente Rookie.',
-      'green'
-    );
+    pushToast('Progresso reiniciado', 'Você voltou para 0 XP (Rookie).', 'green');
   }, [commitProgress, pushToast]);
 
   return (
@@ -511,6 +573,7 @@ export default function App() {
             progress={progress}
             entries={terminalEntries}
             onRunCommand={handleRunCommand}
+            onStartMission={handleStartMission}
             onClearActiveMission={handleClearActiveMission}
           />
         )}
@@ -518,6 +581,13 @@ export default function App() {
           <MissionsView
             progress={progress}
             onStartMission={handleStartMission}
+          />
+        )}
+        {activeView === 'tutorial' && (
+          <TutorialView
+            progress={progress}
+            onToggleReadModule={handleToggleReadTutorialModule}
+            onPractice={handlePracticeFromTutorial}
           />
         )}
         {activeView === 'redteam' && (
@@ -544,6 +614,12 @@ export default function App() {
       </Layout>
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+      <TutorialInviteModal
+        open={showTutorialInvite}
+        onOpenTutorial={handleOpenTutorialFromInvite}
+        onSkip={handleDismissTutorialInvite}
+      />
 
       <MissionCompleteModal
         event={missionModal}

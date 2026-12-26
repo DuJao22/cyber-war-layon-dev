@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowRight,
   Award,
+  BookOpen,
   Crosshair,
   Flag,
   Shield,
@@ -14,6 +15,7 @@ import {
   MISSIONS,
   RED_TEAM_VULNERABILITIES,
 } from '../data/gameData';
+import {TUTORIAL_MODULES} from '../data/tutorialData';
 import type {GameProgress, ViewId} from '../types/game';
 import {
   getNextAvailableMission,
@@ -61,32 +63,39 @@ export function DashboardView({
             Treinamento em cibersegurança
           </p>
         </div>
-        <div className="text-xs text-[#8BA393] tabular-nums">
-          Progresso geral:{' '}
-          <span className="text-[#00FF88] font-semibold">{overallPercent}%</span>
-        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('tutorial')}
+          className="self-start sm:self-auto min-h-[40px] px-3.5 py-2 rounded-lg border border-[#00FF88]/40 bg-[#00FF88]/10 text-[#00FF88] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#00FF88]/20 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]"
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Tutorial completo ({progress.tutorialReadModules.length}/
+            {TUTORIAL_MODULES.length})
+          </span>
+        </button>
       </div>
 
       {/* Bento Grid Layout (12 columns on desktop, 1–2 columns on mobile) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-stretch">
-        {/* HERO BENTO: XP & Rank (col-span-2 on tablet / 8 cols on desktop) */}
+        {/* HERO BENTO: XP & Rank (zero truncation!) */}
         <section className="sm:col-span-2 lg:col-span-8 bento-card p-5 sm:p-6 flex flex-col justify-between">
           <div>
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-lg border border-[#00FF88]/30 bg-[#00FF88]/10 flex items-center justify-center shrink-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-lg border border-[#00FF88]/30 bg-[#00FF88]/10 flex items-center justify-center shrink-0 mt-0.5">
                   <Award className="w-4 h-4 text-[#00FF88]" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-[11px] text-[#8BA393]">Patente atual</div>
-                  <div className="text-xl sm:text-2xl font-bold text-[#00FF88] truncate">
+                  <div className="text-lg sm:text-2xl font-bold text-[#00FF88] leading-tight break-words">
                     {rankInfo.current.name}
                   </div>
                 </div>
               </div>
-              <div className="text-right shrink-0">
+              <div className="text-left sm:text-right shrink-0">
                 <div className="text-[11px] text-[#8BA393]">XP acumulado</div>
-                <div className="text-xl sm:text-2xl font-bold text-[#E6F4EA] tabular-nums">
+                <div className="text-lg sm:text-2xl font-bold text-[#E6F4EA] tabular-nums">
                   {progress.xp} XP
                 </div>
               </div>
@@ -100,12 +109,12 @@ export function DashboardView({
 
           <div className="mt-5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8BA393] mb-2 tabular-nums">
-              <span>
+              <span className="break-words">
                 {rankInfo.next
                   ? `Próxima patente: ${rankInfo.next.name}`
                   : 'Patente máxima alcançada'}
               </span>
-              <span className="text-[#00FF88] font-medium">
+              <span className="text-[#00FF88] font-medium shrink-0">
                 {rankInfo.next
                   ? `${rankInfo.progressPercent}% · faltam ${rankInfo.xpNeededForNext} XP`
                   : '100%'}
@@ -133,7 +142,7 @@ export function DashboardView({
                   Conquistas: {progress.unlockedAchievements.length}/{ACHIEVEMENTS.length}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Progresso: {overallPercent}%</span>
+                <span>Geral: {overallPercent}%</span>
               </div>
               <button
                 type="button"
@@ -147,7 +156,7 @@ export function DashboardView({
           </div>
         </section>
 
-        {/* BENTO: Next Mission — PERSISTENT HIGHLIGHT (featured glow) */}
+        {/* BENTO: Next Mission — PERSISTENT HIGHLIGHT */}
         <section className="sm:col-span-2 lg:col-span-4 bento-card-featured p-5 sm:p-6 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -158,9 +167,7 @@ export function DashboardView({
                 </span>
               </span>
               <span className="text-[#00FF88] font-semibold tabular-nums">
-                {allMissionsCompleted
-                  ? '5/5'
-                  : `+${nextMission.xpReward} XP`}
+                {allMissionsCompleted ? '5/5' : `+${nextMission.xpReward} XP`}
               </span>
             </div>
 
@@ -177,7 +184,7 @@ export function DashboardView({
           </div>
 
           <div className="mt-5 pt-3 border-t border-[#00FF88]/20">
-            <div className="text-[11px] text-[#8BA393] mb-3 truncate">
+            <div className="text-[11px] text-[#8BA393] mb-3">
               {allMissionsCompleted
                 ? 'Status: Cyber Commander'
                 : `${nextMission.steps.length} passos · Terminal`}
@@ -214,8 +221,8 @@ export function DashboardView({
             </div>
             <h3 className="mt-3 text-base font-bold text-[#E6F4EA]">Terminal</h3>
             <p className="mt-1.5 text-xs text-[#8BA393] leading-relaxed">
-              Interpretador simulado com histórico, autocomplete e checklist automático
-              de missões.
+              Respostas instantâneas, histórico, autocomplete e checklist automático de
+              missões.
             </p>
           </div>
 
@@ -339,34 +346,38 @@ export function DashboardView({
             <span className="text-[11px] text-[#8BA393]">Tempo real</span>
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-3">
-            <div className="rounded-lg bg-[#0A100B] border border-[#00FF88]/12 p-3">
-              <div className="text-[11px] text-[#8BA393]">Missões</div>
-              <div className="mt-1 text-xl sm:text-2xl font-bold text-[#00FF88] tabular-nums">
+          <div className="mt-4 grid grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="rounded-lg bg-[#0A100B] border border-[#00FF88]/12 p-2.5 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] text-[#8BA393]">Missões</div>
+              <div className="mt-1 text-lg sm:text-2xl font-bold text-[#00FF88] tabular-nums">
                 {progress.completedMissions.length}/{MISSIONS.length}
               </div>
-              <div className="text-[10.5px] text-[#8BA393] mt-0.5">concluídas</div>
+              <div className="text-[10px] sm:text-[10.5px] text-[#8BA393] mt-0.5">
+                concluídas
+              </div>
             </div>
-            <div className="rounded-lg bg-[#0A100B] border border-[#00FF88]/12 p-3">
-              <div className="text-[11px] text-[#8BA393]">Comandos</div>
-              <div className="mt-1 text-xl sm:text-2xl font-bold text-[#E6F4EA] tabular-nums">
+            <div className="rounded-lg bg-[#0A100B] border border-[#00FF88]/12 p-2.5 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] text-[#8BA393]">Comandos</div>
+              <div className="mt-1 text-lg sm:text-2xl font-bold text-[#E6F4EA] tabular-nums">
                 {progress.commandsExecuted}
               </div>
-              <div className="text-[10.5px] text-[#8BA393] mt-0.5">executados</div>
+              <div className="text-[10px] sm:text-[10.5px] text-[#8BA393] mt-0.5">
+                executados
+              </div>
             </div>
-            <div className="rounded-lg bg-[#0A100B] border border-[#FF3B5C]/18 p-3">
-              <div className="text-[11px] text-[#8BA393]">Falhas</div>
-              <div className="mt-1 text-xl sm:text-2xl font-bold text-[#FF3B5C] tabular-nums">
+            <div className="rounded-lg bg-[#0A100B] border border-[#FF3B5C]/18 p-2.5 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] text-[#8BA393]">Falhas</div>
+              <div className="mt-1 text-lg sm:text-2xl font-bold text-[#FF3B5C] tabular-nums">
                 {progress.redTeamFindings.length}/{RED_TEAM_VULNERABILITIES.length}
               </div>
-              <div className="text-[10.5px] text-[#8BA393] mt-0.5">registradas</div>
+              <div className="text-[10px] sm:text-[10.5px] text-[#8BA393] mt-0.5">
+                registradas
+              </div>
             </div>
           </div>
 
           <div className="mt-4 pt-3 border-t border-[#00FF88]/10 flex items-center justify-between gap-2 text-xs">
-            <span className="text-[#8BA393]">
-              Progresso geral da campanha
-            </span>
+            <span className="text-[#8BA393]">Progresso geral da campanha</span>
             <button
               type="button"
               onClick={() => onNavigate('missions')}

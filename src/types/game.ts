@@ -2,6 +2,7 @@ export type ViewId =
   | 'dashboard'
   | 'terminal'
   | 'missions'
+  | 'tutorial'
   | 'redteam'
   | 'blueteam'
   | 'ranking'
@@ -112,6 +113,8 @@ export interface GameProgress {
   blueTeamBonusRewarded: boolean;
   unlockedAchievements: string[];
   warEventsShown: string[];
+  tutorialReadModules: string[];
+  tutorialInviteDismissed: boolean;
 }
 
 export interface MissionCompletionEvent {

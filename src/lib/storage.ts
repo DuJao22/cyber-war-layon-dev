@@ -24,6 +24,8 @@ export function createInitialProgress(): GameProgress {
     blueTeamBonusRewarded: false,
     unlockedAchievements: [],
     warEventsShown: [],
+    tutorialReadModules: [],
+    tutorialInviteDismissed: false,
   };
 }
 
@@ -62,6 +64,10 @@ export function loadProgress(): GameProgress {
       warEventsShown: Array.isArray(parsed.warEventsShown)
         ? parsed.warEventsShown
         : [],
+      tutorialReadModules: Array.isArray(parsed.tutorialReadModules)
+        ? parsed.tutorialReadModules
+        : [],
+      tutorialInviteDismissed: Boolean(parsed.tutorialInviteDismissed),
     };
   } catch {
     return createInitialProgress();
@@ -150,7 +156,7 @@ export function getNextAvailableMission(
 
 export function getOverallProgressPercent(progress: GameProgress): number {
   const totalTasks =
-    MISSIONS.length + RED_TEAM_VULNERABILITIES.length + BLUE_TEAM_FIXES.length + 1; // +1 for blocking anomaly
+    MISSIONS.length + RED_TEAM_VULNERABILITIES.length + BLUE_TEAM_FIXES.length + 1;
   const doneTasks =
     progress.completedMissions.length +
     progress.redTeamFindings.length +
