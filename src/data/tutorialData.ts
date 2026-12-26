@@ -65,11 +65,11 @@ export const TUTORIAL_MODULES: TutorialModuleDef[] = [
     explanation: [
       'Na cibersegurança, o terminal permite inspecionar sistemas com rapidez e precisão. Aqui, você só usa comandos simulados e seguros.',
       'Sempre que estiver em dúvida, execute help para ver a lista completa. Use whoami para confirmar seu perfil e patente, e sysinfo para ver o sistema fictício.',
-      'Atalhos úteis: setas ↑ e ↓ navegam pelo histórico, Tab autocompleta comandos e os chips abaixo da tela executam o comando com um toque.',
+      'Atalhos úteis: setas ↑ e ↓ navegam pelo histórico de comandos que você já digitou e Tab ajuda a autocompletar enquanto você digita.',
     ],
     exampleCommand: 'help',
     exampleText: 'No Terminal, digite help, depois whoami e sysinfo para treinar.',
-    tip: 'Se uma missão estiver ativa, o chip verde destacado mostra sempre o próximo comando do checklist.',
+    tip: 'Leia os objetivos no checklist acima do terminal e digite cada comando manualmente. Se travar, consulte o comando help ou o guia por missão aqui no Tutorial.',
     practiceLabel: 'Praticar no Terminal',
     practiceAction: {view: 'terminal', missionId: 'mission-1'},
     spanClass: 'lg:col-span-5',

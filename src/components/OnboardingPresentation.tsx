@@ -236,13 +236,6 @@ function TerminalTypewriter({
           ? 'Pronto'
           : 'Ativo';
 
-  const highlightedChip =
-    phase === 'done'
-      ? 'Próximo: whoami'
-      : cmdIdx === 0
-        ? 'Próximo: help'
-        : 'Próximo: scan lab';
-
   return (
     <div className="w-full rounded-xl overflow-hidden border border-[#00FF88]/35 bg-[#060906]/96 text-left shadow-[0_18px_42px_-20px_rgba(0,0,0,0.92),0_0_32px_-12px_rgba(0,255,136,0.28)]">
       {/* Top Window Chrome with macOS dots + badge */}
@@ -308,23 +301,9 @@ function TerminalTypewriter({
         )}
       </div>
 
-      {/* Bottom Chips Strip highlighting Next Step */}
-      <div className="border-t border-[#00FF88]/15 bg-[#090E0A] px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto">
-        <span
-          className={`shrink-0 px-2.5 py-1 rounded-md text-[10.5px] font-bold transition-all duration-300 whitespace-nowrap ${
-            phase === 'done'
-              ? 'bg-[#00FF88] text-[#061009] shadow-[0_0_16px_-2px_rgba(0,255,136,0.65)]'
-              : 'border border-[#00FF88]/60 bg-[#00FF88]/16 text-[#00FF88]'
-          }`}
-        >
-          {highlightedChip}
-        </span>
-        <span className="shrink-0 px-2 py-1 rounded-md border border-[#00FF88]/20 text-[#B8D4C2] text-[10.5px] whitespace-nowrap">
-          sysinfo
-        </span>
-        <span className="shrink-0 px-2 py-1 rounded-md border border-[#00FF88]/20 text-[#B8D4C2] text-[10.5px] whitespace-nowrap">
-          logs show
-        </span>
+      {/* Manual typing training note inside demo frame */}
+      <div className="border-t border-[#00FF88]/15 bg-[#090E0A] px-3 py-2 text-[10.5px] text-[#8BA393]">
+        Demonstração automática — no jogo você digita cada comando manualmente.
       </div>
     </div>
   );
@@ -526,8 +505,7 @@ function SceneTerminal({reducedMotion}: {reducedMotion: boolean}) {
           className="text-xl sm:text-3xl font-bold text-[#E6F4EA]"
         />
         <p className="mt-2 text-xs sm:text-sm text-[#8BA393] max-w-md mx-auto">
-          Digite comandos ou toque nos chips abaixo. O próximo passo fica sempre
-          destacado em verde.
+          No jogo, você digita cada comando com as próprias mãos — é assim que treina.
         </p>
       </div>
 

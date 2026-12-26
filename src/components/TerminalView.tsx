@@ -9,7 +9,7 @@ import {
   Play,
   X,
 } from 'lucide-react';
-import {COMMAND_SUGGESTIONS, MISSIONS} from '../data/gameData';
+import {MISSIONS} from '../data/gameData';
 import type {GameProgress, TerminalEntry} from '../types/game';
 import {getAutocompleteMatches} from '../lib/commandEngine';
 import {getNextAvailableMission} from '../lib/storage';
@@ -25,7 +25,7 @@ interface TerminalViewProps {
 const BOOT_LINES: Array<{text: string; tone: 'muted' | 'ok' | 'info'}> = [
   {text: 'CYBERWAR OS · Sandbox isolado no navegador', tone: 'muted'},
   {text: '[OK] Firewall simulado e interpretador prontos', tone: 'ok'},
-  {text: 'Digite "help" ou toque no próximo passo destacado.', tone: 'info'},
+  {text: 'Modo treino: digite cada comando manualmente.', tone: 'info'},
 ];
 
 function getLineColor(type: TerminalEntry['type']) {
@@ -75,24 +75,6 @@ export function TerminalView({
       ? getNextAvailableMission(progress.completedMissions, null)
       : null;
 
-  // Next pending step command gets prominent visual highlight in chips
-  const nextStep = activeMission
-    ? activeMission.steps.find((s) => !completedSteps.includes(s.id)) ?? null
-    : null;
-  const remainingStepCommands = activeMission
-    ? activeMission.steps
-        .filter((s) => !completedSteps.includes(s.id))
-        .map((s) => s.command)
-    : [];
-
-  const orderedChips = Array.from(
-    new Set([
-      ...(nextStep ? [nextStep.command] : []),
-      ...remainingStepCommands,
-      ...COMMAND_SUGGESTIONS,
-    ])
-  );
-
   // Quick non-blocking boot animation
   useEffect(() => {
     if (bootStep >= BOOT_LINES.length) return;
@@ -113,11 +95,10 @@ export function TerminalView({
     }
   };
 
-  const handleSubmit = (cmdOverride?: string) => {
-    const value = cmdOverride !== undefined ? cmdOverride : input;
-    if (!value.trim()) return;
+  const handleSubmit = () => {
+    if (!input.trim()) return;
     skipBoot();
-    onRunCommand(value);
+    onRunCommand(input);
     setInput('');
     setHistoryIndex(-1);
     inputRef.current?.focus();
@@ -174,7 +155,7 @@ export function TerminalView({
 
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full px-3 pb-2 lg:px-0 lg:pb-0 gap-2 overflow-hidden">
-      {/* Active Mission Checklist OR Prompt to Start Next Mission */}
+      {/* Active Mission Checklist (non-clickable plain text objectives) OR Prompt to Start Next Mission */}
       {activeMission ? (
         <section
           aria-label="Checklist da missão ativa"
@@ -201,42 +182,29 @@ export function TerminalView({
             </button>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-1">
+          <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
             {activeMission.steps.map((step) => {
               const done = completedSteps.includes(step.id);
-              const isNext = nextStep?.id === step.id;
               return (
-                <button
+                <li
                   key={step.id}
-                  type="button"
-                  onClick={() => {
-                    if (!done) {
-                      skipBoot();
-                      setInput(step.command);
-                      inputRef.current?.focus();
-                    }
-                  }}
-                  className={`flex items-center gap-1 text-[10.5px] sm:text-[11px] text-left rounded px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88] ${
-                    done
-                      ? 'text-[#00FF88]/80 line-through'
-                      : isNext
-                        ? 'text-[#061009] bg-[#00FF88] font-semibold'
-                        : 'text-[#E6F4EA] hover:text-[#00FF88]'
+                  className={`flex items-center gap-1.5 text-[10.5px] sm:text-[11px] select-text ${
+                    done ? 'text-[#00FF88]/85 line-through' : 'text-[#E6F4EA]'
                   }`}
                 >
                   {done ? (
                     <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
                   ) : (
                     <Circle
-                      className={`w-3 h-3 shrink-0 ${isNext ? 'text-[#061009]' : 'text-[#8BA393]'}`}
+                      className="w-3 h-3 shrink-0 text-[#8BA393]"
                       aria-hidden="true"
                     />
                   )}
-                  <span className="whitespace-nowrap">{step.command}</span>
-                </button>
+                  <span>{step.label}</span>
+                </li>
               );
             })}
-          </div>
+          </ul>
         </section>
       ) : (
         nextAvailableMission && (
@@ -322,7 +290,7 @@ export function TerminalView({
             ))}
           </div>
 
-          {/* Instant Output Entries (zero queue lag!) */}
+          {/* Instant Output Entries */}
           {entries.map((entry) => (
             <div
               key={entry.id}
@@ -362,31 +330,7 @@ export function TerminalView({
           <div ref={outputEndRef} />
         </div>
 
-        {/* Suggestion Chips — next mission step prominently highlighted */}
-        <div className="shrink-0 border-t border-[#00FF88]/12 bg-[#090E0A] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto">
-          {orderedChips.map((chip) => {
-            const isNextChip = nextStep?.command === chip;
-            const isStepHint = !isNextChip && remainingStepCommands.includes(chip);
-            return (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => handleSubmit(chip)}
-                className={`shrink-0 whitespace-nowrap min-h-[34px] px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88] ${
-                  isNextChip
-                    ? 'border-[#00FF88] bg-[#00FF88] text-[#061009] font-bold shadow-[0_0_14px_-2px_rgba(0,255,136,0.55)]'
-                    : isStepHint
-                      ? 'border-[#00FF88]/55 bg-[#00FF88]/14 text-[#00FF88] hover:bg-[#00FF88]/22'
-                      : 'border-[#00FF88]/18 bg-[#111812] text-[#B8D4C2] hover:border-[#00FF88]/42 hover:text-[#00FF88]'
-                }`}
-              >
-                {isNextChip ? `Próximo: ${chip}` : chip}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Docked Prompt Input — always visible above mobile bottom navigation */}
+        {/* Docked Prompt Input — manual typing only, no clickable command chips */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -415,7 +359,7 @@ export function TerminalView({
               onKeyDown={handleKeyDown}
               onFocus={() => setIsFocused(true)}
               onBlur={() => setIsFocused(false)}
-              placeholder="digite um comando (ex.: help)"
+              placeholder="digite um comando..."
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
