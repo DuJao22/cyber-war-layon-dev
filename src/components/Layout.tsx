@@ -7,11 +7,15 @@ import {
   LayoutDashboard,
   Menu,
   Shield,
+  Swords,
   TerminalSquare,
   Trophy,
   User,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
+import {MISSIONS} from '../data/gameData';
 import type {ViewId} from '../types/game';
 import {getRankForXp} from '../lib/storage';
 import {PWAInstallButton} from './PWAInstallButton';
@@ -27,6 +31,7 @@ const DESKTOP_NAV_ITEMS: NavItem[] = [
   {id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard},
   {id: 'terminal', label: 'Terminal', icon: TerminalSquare},
   {id: 'missions', label: 'Missões', icon: Flag},
+  {id: 'battle', label: 'Batalha', icon: Swords, accent: 'red'},
   {id: 'tutorial', label: 'Tutorial', icon: BookOpen},
   {id: 'redteam', label: 'Red Team', icon: Crosshair, accent: 'red'},
   {id: 'blueteam', label: 'Blue Team', icon: Shield, accent: 'blue'},
@@ -35,19 +40,27 @@ const DESKTOP_NAV_ITEMS: NavItem[] = [
 ];
 
 const MOBILE_MORE_ITEMS: NavItem[] = [
+  {id: 'battle', label: 'Batalha', icon: Swords, accent: 'red'},
   {id: 'redteam', label: 'Red Team', icon: Crosshair, accent: 'red'},
   {id: 'blueteam', label: 'Blue Team', icon: Shield, accent: 'blue'},
   {id: 'ranking', label: 'Ranking', icon: Trophy},
   {id: 'profile', label: 'Perfil', icon: User},
 ];
 
-const MORE_VIEW_IDS: ViewId[] = ['redteam', 'blueteam', 'ranking', 'profile'];
+const MORE_VIEW_IDS: ViewId[] = [
+  'battle',
+  'redteam',
+  'blueteam',
+  'ranking',
+  'profile',
+];
 
 interface LayoutProps {
   activeView: ViewId;
   onNavigate: (view: ViewId) => void;
   xp: number;
   completedMissionsCount: number;
+  isOnline: boolean;
   children: ReactNode;
 }
 
@@ -56,6 +69,7 @@ export function Layout({
   onNavigate,
   xp,
   completedMissionsCount,
+  isOnline,
   children,
 }: LayoutProps) {
   const [moreOpen, setMoreOpen] = useState(false);
@@ -97,6 +111,25 @@ export function Layout({
       : 'border-[#00FF88]/20 bg-[#0F1611] text-[#E6F4EA]';
   };
 
+  const ConnectivityChip = ({compact = false}: {compact?: boolean}) => (
+    <span
+      role="status"
+      aria-live="polite"
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+        isOnline
+          ? 'border-[#00FF88]/30 bg-[#00FF88]/10 text-[#00FF88]'
+          : 'border-[#FBBF24]/40 bg-[#FBBF24]/12 text-[#FBBF24]'
+      }`}
+    >
+      {isOnline ? (
+        <Wifi className="w-3 h-3 shrink-0" aria-hidden="true" />
+      ) : (
+        <WifiOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+      )}
+      <span>{isOnline ? 'Online' : compact ? 'Offline' : 'Offline · cache local'}</span>
+    </span>
+  );
+
   return (
     <div
       className={`relative w-full cyber-grid-bg text-[#E6F4EA] flex flex-col lg:flex-row ${
@@ -113,18 +146,23 @@ export function Layout({
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-[100dvh] z-20 bg-[#0B0F0B]/95 border-r border-[#00FF88]/15 px-4 py-5 justify-between">
         <div className="flex flex-col gap-5 min-h-0 overflow-y-auto">
           {/* Brand */}
-          <button
-            type="button"
-            onClick={() => navigateAndClose('dashboard')}
-            className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]/60 rounded-lg p-1 transition-colors"
-          >
-            <div className="text-xl font-bold tracking-wider text-[#00FF88] leading-tight">
-              CYBER WAR
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => navigateAndClose('dashboard')}
+              className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]/60 rounded-lg p-1 transition-colors"
+            >
+              <div className="text-xl font-bold tracking-wider text-[#00FF88] leading-tight">
+                CYBER WAR
+              </div>
+              <div className="text-xs text-[#8BA393] mt-1">
+                Treinamento em cibersegurança
+              </div>
+            </button>
+            <div className="px-1">
+              <ConnectivityChip />
             </div>
-            <div className="text-xs text-[#8BA393] mt-1">
-              Treinamento em cibersegurança
-            </div>
-          </button>
+          </div>
 
           {/* Compact Rank Summary — no truncation */}
           <div className="cyber-card p-3">
@@ -143,7 +181,7 @@ export function Layout({
               />
             </div>
             <div className="mt-2 text-[11px] text-[#8BA393] tabular-nums">
-              Missões: {completedMissionsCount}/5
+              Missões: {completedMissionsCount}/{MISSIONS.length}
             </div>
           </div>
 
@@ -186,15 +224,18 @@ export function Layout({
           isTerminal ? 'min-h-0 h-full overflow-hidden' : ''
         }`}
       >
-        {/* Mobile Header (compact single row) */}
+        {/* Mobile Header (compact single row with live Online/Offline status) */}
         <header className="lg:hidden sticky top-0 z-30 shrink-0 flex items-center justify-between gap-2 px-4 h-12 bg-[#0B0F0B]/95 backdrop-blur-md border-b border-[#00FF88]/15">
-          <button
-            type="button"
-            onClick={() => navigateAndClose('dashboard')}
-            className="text-base font-bold tracking-wider text-[#00FF88] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]/60 rounded"
-          >
-            CYBER WAR
-          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigateAndClose('dashboard')}
+              className="text-base font-bold tracking-wider text-[#00FF88] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]/60 rounded"
+            >
+              CYBER WAR
+            </button>
+            <ConnectivityChip compact />
+          </div>
           <div className="flex items-center gap-2 text-xs tabular-nums min-w-0">
             <span className="text-[#00FF88] font-semibold whitespace-nowrap shrink-0">
               {xp} XP
@@ -237,7 +278,7 @@ export function Layout({
         </main>
       </div>
 
-      {/* Mobile "Mais" Drawer (Red Team, Blue Team, Ranking, Perfil, PWA Install) */}
+      {/* Mobile "Mais" Drawer (Batalha, Red Team, Blue Team, Ranking, Perfil, PWA Install) */}
       {moreOpen && (
         <div
           role="dialog"
@@ -271,13 +312,14 @@ export function Layout({
                     key={item.id}
                     type="button"
                     onClick={() => navigateAndClose(item.id)}
-                    className={`min-h-[56px] px-3 py-3 rounded-xl border flex items-center gap-2.5 text-sm font-semibold transition-colors ${getDrawerAccent(
-                      item,
-                      active
-                    )}`}
+                    className={`min-h-[54px] px-3 py-3 rounded-xl border flex items-center gap-2.5 text-sm font-semibold transition-colors ${
+                      item.id === 'battle' ? 'col-span-2' : ''
+                    } ${getDrawerAccent(item, active)}`}
                   >
                     <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{item.label}</span>
+                    <span>
+                      {item.id === 'battle' ? 'Batalha & Amigos' : item.label}
+                    </span>
                   </button>
                 );
               })}
@@ -329,7 +371,7 @@ export function Layout({
             aria-label="Abrir mais opções"
             className={`flex flex-col items-center justify-center min-h-[48px] px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00FF88] ${
               isMoreActive || moreOpen
-                ? activeView === 'redteam'
+                ? activeView === 'redteam' || activeView === 'battle'
                   ? 'text-[#FF3B5C]'
                   : activeView === 'blueteam'
                     ? 'text-[#38BDF8]'

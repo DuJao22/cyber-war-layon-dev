@@ -6,8 +6,10 @@ import {
   Crosshair,
   Flag,
   Shield,
+  Swords,
   TerminalSquare,
   Trophy,
+  WifiOff,
 } from 'lucide-react';
 import {
   ACHIEVEMENTS,
@@ -25,6 +27,7 @@ import {
 
 interface DashboardViewProps {
   progress: GameProgress;
+  isOnline: boolean;
   onStartMission: (missionId: string) => void;
   onNavigate: (view: ViewId) => void;
   onOpenPresentation: () => void;
@@ -32,6 +35,7 @@ interface DashboardViewProps {
 
 export function DashboardView({
   progress,
+  isOnline,
   onStartMission,
   onNavigate,
   onOpenPresentation,
@@ -64,6 +68,12 @@ export function DashboardView({
           <p className="text-sm text-[#8BA393] mt-0.5">
             Treinamento em cibersegurança
           </p>
+          {!isOnline && (
+            <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#FBBF24] border border-[#FBBF24]/35 bg-[#FBBF24]/10 rounded-md px-2.5 py-1">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Modo offline ativo — tudo funciona localmente</span>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -178,7 +188,9 @@ export function DashboardView({
                 </span>
               </span>
               <span className="text-[#00FF88] font-semibold tabular-nums">
-                {allMissionsCompleted ? '5/5' : `+${nextMission.xpReward} XP`}
+                {allMissionsCompleted
+                  ? `${MISSIONS.length}/${MISSIONS.length}`
+                  : `+${nextMission.xpReward} XP`}
               </span>
             </div>
 
@@ -197,7 +209,7 @@ export function DashboardView({
           <div className="mt-5 pt-3 border-t border-[#00FF88]/20">
             <div className="text-[11px] text-[#8BA393] mb-3">
               {allMissionsCompleted
-                ? 'Status: Cyber Commander'
+                ? 'Status: Mestre do Laboratório'
                 : `${nextMission.steps.length} passos · Terminal`}
             </div>
             <button
@@ -312,6 +324,42 @@ export function DashboardView({
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
+        </section>
+
+        {/* BENTO: Battle Offline Arena */}
+        <section className="sm:col-span-2 lg:col-span-12 bento-card-red p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-lg border border-[#FF3B5C]/40 bg-[#FF3B5C]/12 flex items-center justify-center shrink-0">
+              <Swords className="w-5 h-5 text-[#FF3B5C]" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#FF3B5C]">
+                <span>Arena Offline</span>
+                <span aria-hidden="true" className="text-[#8BA393]">
+                  ·
+                </span>
+                <span className="text-[#8BA393] tabular-nums">
+                  {progress.battleWins}V / {progress.battleDraws}E /{' '}
+                  {progress.battleLosses}D
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-[#E6F4EA] mt-0.5">
+                Batalha (IA & Online) e Amigos
+              </h3>
+              <p className="text-xs text-[#8BA393] mt-1">
+                Enfrente Recruta, Operador ou Elite offline, ou desafie amigos em tempo
+                real usando código curto via WebRTC.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('battle')}
+            className="w-full sm:w-auto shrink-0 min-h-[42px] px-4 py-2 rounded-lg bg-[#FF3B5C] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#FF5773] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF3B5C]"
+          >
+            <span>Entrar na arena</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
         </section>
 
         {/* BENTO: Ranking Preview Card */}

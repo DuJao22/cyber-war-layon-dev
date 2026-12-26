@@ -2,6 +2,7 @@ export type ViewId =
   | 'dashboard'
   | 'terminal'
   | 'missions'
+  | 'battle'
   | 'tutorial'
   | 'redteam'
   | 'blueteam'
@@ -29,6 +30,7 @@ export interface MissionDef {
   xpReward: number;
   steps: MissionStep[];
   isFinalWar?: boolean;
+  theme?: string;
 }
 
 export interface AchievementDef {
@@ -98,7 +100,7 @@ export interface ToastMessage {
 }
 
 export interface GameProgress {
-  version: 1;
+  version: 2;
   xp: number;
   completedMissions: string[];
   activeMissionId: string | null;
@@ -115,6 +117,11 @@ export interface GameProgress {
   warEventsShown: string[];
   tutorialReadModules: string[];
   tutorialInviteDismissed: boolean;
+  battleWins: number;
+  battleLosses: number;
+  battleDraws: number;
+  battlePlayed: number;
+  battleBestTimeMs: number | null;
 }
 
 export interface MissionCompletionEvent {

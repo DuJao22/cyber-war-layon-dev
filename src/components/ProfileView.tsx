@@ -79,7 +79,7 @@ export function ProfileView({progress, onResetProgress}: ProfileViewProps) {
       </section>
 
       {/* Stats Grid */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="cyber-card p-4">
           <div className="text-[11px] text-[#8BA393]">Missões concluídas</div>
           <div className="mt-1.5 text-2xl font-bold text-[#E6F4EA] tabular-nums">
@@ -93,12 +93,18 @@ export function ProfileView({progress, onResetProgress}: ProfileViewProps) {
           </div>
         </div>
         <div className="cyber-card p-4">
+          <div className="text-[11px] text-[#8BA393]">Batalhas (V/E/D)</div>
+          <div className="mt-1.5 text-lg sm:text-xl font-bold text-[#FBBF24] tabular-nums">
+            {progress.battleWins}/{progress.battleDraws}/{progress.battleLosses}
+          </div>
+        </div>
+        <div className="cyber-card p-4">
           <div className="text-[11px] text-[#8BA393]">Descobertas Red Team</div>
           <div className="mt-1.5 text-2xl font-bold text-[#FF3B5C] tabular-nums">
             {progress.redTeamFindings.length}/{RED_TEAM_VULNERABILITIES.length}
           </div>
         </div>
-        <div className="cyber-card p-4">
+        <div className="cyber-card p-4 col-span-2 lg:col-span-1">
           <div className="text-[11px] text-[#8BA393]">Conquistas</div>
           <div className="mt-1.5 text-2xl font-bold text-[#00FF88] tabular-nums">
             {progress.unlockedAchievements.length}/{ACHIEVEMENTS.length}

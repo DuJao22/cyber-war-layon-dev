@@ -26,8 +26,11 @@ import {
 } from './lib/storage';
 import {
   executeTerminalCommand,
+  getMission15EventText,
   getMission5EventText,
 } from './lib/commandEngine';
+import {useOnlineStatus} from './hooks/useOnlineStatus';
+import type {BattleMatchResult} from './lib/battle/types';
 import {Layout} from './components/Layout';
 import {ToastStack} from './components/ToastStack';
 import {MissionCompleteModal} from './components/MissionCompleteModal';
@@ -38,6 +41,7 @@ import {
 import {DashboardView} from './components/DashboardView';
 import {TerminalView} from './components/TerminalView';
 import {MissionsView} from './components/MissionsView';
+import {BattleView} from './components/BattleView';
 import {TutorialView} from './components/TutorialView';
 import {RedTeamView} from './components/RedTeamView';
 import {BlueTeamView} from './components/BlueTeamView';
@@ -58,6 +62,7 @@ function createWelcomeEntries(): TerminalEntry[] {
 export default function App() {
   const [progress, setProgress] = useState<GameProgress>(() => loadProgress());
   const progressRef = useRef<GameProgress>(progress);
+  const isOnline = useOnlineStatus();
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>(() =>
     createWelcomeEntries()
@@ -165,7 +170,11 @@ export default function App() {
       tryUnlock('olho-de-aguia', candidate.redTeamFindings.length >= 3);
       tryUnlock('muralha-ativa', candidate.blockedIps.includes('192.168.1.66'));
       tryUnlock('veterano', candidate.completedMissions.length >= 3);
-      tryUnlock('cyber-commander', candidate.completedMissions.length >= MISSIONS.length);
+      tryUnlock('cyber-commander', candidate.completedMissions.length >= 5);
+      tryUnlock('operador-dez', candidate.completedMissions.length >= 10);
+      tryUnlock('lenda-15', candidate.completedMissions.length >= MISSIONS.length);
+      tryUnlock('primeira-batalha', candidate.battleWins >= 1);
+      tryUnlock('gladiador-digital', candidate.battleWins >= 3);
 
       if (newlyUnlocked.length === 0) {
         return {nextProgress: candidate, unlockedIds: []};
@@ -234,13 +243,20 @@ export default function App() {
 
       const shouldShowWarStart =
         mission.id === 'mission-5' && !current.warEventsShown.includes('start');
+      const shouldShowBossStart =
+        mission.id === 'mission-15' && !current.warEventsShown.includes('m15-start');
+
+      const addedEvents: string[] = [];
+      if (shouldShowWarStart) addedEvents.push('start');
+      if (shouldShowBossStart) addedEvents.push('m15-start');
 
       const next: GameProgress = {
         ...current,
         activeMissionId: mission.id,
-        warEventsShown: shouldShowWarStart
-          ? [...current.warEventsShown, 'start']
-          : current.warEventsShown,
+        warEventsShown:
+          addedEvents.length > 0
+            ? [...current.warEventsShown, ...addedEvents]
+            : current.warEventsShown,
       };
 
       setMissionModal(null);
@@ -258,6 +274,12 @@ export default function App() {
         const startEvent = getMission5EventText('start');
         if (startEvent) {
           lines.push({type: 'ai-attack', text: startEvent});
+        }
+      }
+      if (shouldShowBossStart) {
+        const bossEvent = getMission15EventText('m15-start');
+        if (bossEvent) {
+          lines.push({type: 'ai-attack', text: bossEvent});
         }
       }
 
@@ -371,6 +393,16 @@ export default function App() {
               !nextWarEvents.includes(matchingStep.id)
             ) {
               const evt = getMission5EventText(matchingStep.id);
+              if (evt) {
+                nextWarEvents.push(matchingStep.id);
+                warEventToShow = evt;
+              }
+            }
+            if (
+              activeMission.id === 'mission-15' &&
+              !nextWarEvents.includes(matchingStep.id)
+            ) {
+              const evt = getMission15EventText(matchingStep.id);
               if (evt) {
                 nextWarEvents.push(matchingStep.id);
                 warEventToShow = evt;
@@ -596,6 +628,50 @@ export default function App() {
     [applyAchievements, commitProgress, emitAchievementToasts, pushToast]
   );
 
+  const handleFinishBattle = useCallback(
+    (result: BattleMatchResult) => {
+      const prev = progressRef.current;
+      const winInc = result.winner === 'local' ? 1 : 0;
+      const drawInc = result.winner === 'draw' ? 1 : 0;
+      const lossInc = result.winner === 'opponent' ? 1 : 0;
+      const nextBest =
+        result.winner === 'local' && result.local.finishedAtMs !== null
+          ? prev.battleBestTimeMs === null
+            ? result.local.finishedAtMs
+            : Math.min(prev.battleBestTimeMs, result.local.finishedAtMs)
+          : prev.battleBestTimeMs;
+
+      const candidate: GameProgress = {
+        ...prev,
+        xp: prev.xp + result.xpEarned,
+        battleWins: prev.battleWins + winInc,
+        battleDraws: prev.battleDraws + drawInc,
+        battleLosses: prev.battleLosses + lossInc,
+        battlePlayed: prev.battlePlayed + 1,
+        battleBestTimeMs: nextBest,
+      };
+
+      const {nextProgress, unlockedIds} = applyAchievements(candidate);
+      commitProgress(nextProgress);
+
+      pushToast(
+        result.winner === 'local'
+          ? 'Vitória na Batalha!'
+          : result.winner === 'draw'
+            ? 'Empate na Batalha'
+            : 'Batalha concluída',
+        `+${result.xpEarned} XP adicionados ao seu progresso.`,
+        result.winner === 'local'
+          ? 'green'
+          : result.winner === 'draw'
+            ? 'amber'
+            : 'red'
+      );
+      emitAchievementToasts(unlockedIds);
+    },
+    [applyAchievements, commitProgress, emitAchievementToasts, pushToast]
+  );
+
   const handleResetProgress = useCallback(() => {
     clearProgress();
     const fresh = createInitialProgress();
@@ -613,10 +689,12 @@ export default function App() {
         onNavigate={setActiveView}
         xp={progress.xp}
         completedMissionsCount={progress.completedMissions.length}
+        isOnline={isOnline}
       >
         {activeView === 'dashboard' && (
           <DashboardView
             progress={progress}
+            isOnline={isOnline}
             onStartMission={handleStartMission}
             onNavigate={setActiveView}
             onOpenPresentation={handleOpenPresentation}
@@ -635,6 +713,14 @@ export default function App() {
           <MissionsView
             progress={progress}
             onStartMission={handleStartMission}
+          />
+        )}
+        {activeView === 'battle' && (
+          <BattleView
+            progress={progress}
+            isOnline={isOnline}
+            onFinishBattle={handleFinishBattle}
+            onExitToDashboard={() => setActiveView('dashboard')}
           />
         )}
         {activeView === 'tutorial' && (

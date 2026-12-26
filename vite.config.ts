@@ -15,15 +15,19 @@ export default defineConfig(() => {
         includeAssets: [
           'favicon.ico',
           'icon.svg',
+          'icon-maskable.svg',
           'apple-touch-icon.png',
           'og-image.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
         ],
         manifest: {
           id: '/',
           name: 'CYBER WAR — Treinamento em Cibersegurança',
           short_name: 'CYBER WAR',
           description:
-            'Simulação educacional e fictícia de cibersegurança com Terminal interativo, Red Team, Blue Team, 5 missões e tutorial completo.',
+            'Simulação educacional offline de cibersegurança com 15 missões, Terminal em modo treino, Red/Blue Team, tutorial e Batalha contra IA.',
           lang: 'pt-BR',
           theme_color: '#0A0D0A',
           background_color: '#0A0D0A',
@@ -52,13 +56,19 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          // Versioned cache ID ensures clean upgrades without getting stuck on stale assets
+          cacheId: 'cyberwar-v2',
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: '/index.html',
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'google-fonts-cache',
+                cacheName: 'google-fonts-v2',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -72,7 +82,7 @@ export default defineConfig(() => {
               urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'gstatic-fonts-cache',
+                cacheName: 'gstatic-fonts-v2',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
