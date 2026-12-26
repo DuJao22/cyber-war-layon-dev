@@ -24,12 +24,14 @@ interface TutorialViewProps {
   progress: GameProgress;
   onToggleReadModule: (moduleId: string) => void;
   onPractice: (view: ViewId, missionId?: string) => void;
+  onOpenPresentation: () => void;
 }
 
 export function TutorialView({
   progress,
   onToggleReadModule,
   onPractice,
+  onOpenPresentation,
 }: TutorialViewProps) {
   const [expandedId, setExpandedId] = useState<string | null>(
     TUTORIAL_MODULES[0].id
@@ -83,6 +85,13 @@ export function TutorialView({
             Aprenda os fundamentos de cada módulo da simulação fictícia, com exemplos
             práticos, glossário rápido e dicas para evoluir com segurança.
           </p>
+          <button
+            type="button"
+            onClick={onOpenPresentation}
+            className="mt-3 min-h-[38px] px-3 py-1.5 rounded-lg border border-[#00FF88]/30 bg-[#0F1611] text-[#00FF88] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#00FF88]/12 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]"
+          >
+            <span>Ver apresentação</span>
+          </button>
         </div>
 
         <div className="cyber-card px-4 py-2.5 shrink-0">

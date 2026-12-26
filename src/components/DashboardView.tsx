@@ -27,12 +27,14 @@ interface DashboardViewProps {
   progress: GameProgress;
   onStartMission: (missionId: string) => void;
   onNavigate: (view: ViewId) => void;
+  onOpenPresentation: () => void;
 }
 
 export function DashboardView({
   progress,
   onStartMission,
   onNavigate,
+  onOpenPresentation,
 }: DashboardViewProps) {
   const rankInfo = getRankForXp(progress.xp);
   const overallPercent = getOverallProgressPercent(progress);
@@ -53,7 +55,7 @@ export function DashboardView({
   return (
     <div className="flex flex-col gap-5 animate-fade-in">
       {/* Greeting & Title */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <p className="text-xs text-[#00FF88]">Olá, Operador</p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-[#E6F4EA]">
@@ -63,17 +65,26 @@ export function DashboardView({
             Treinamento em cibersegurança
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('tutorial')}
-          className="self-start sm:self-auto min-h-[40px] px-3.5 py-2 rounded-lg border border-[#00FF88]/40 bg-[#00FF88]/10 text-[#00FF88] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#00FF88]/20 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]"
-        >
-          <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Tutorial completo ({progress.tutorialReadModules.length}/
-            {TUTORIAL_MODULES.length})
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenPresentation}
+            className="min-h-[40px] px-3 py-2 rounded-lg border border-[#00FF88]/25 bg-[#0F1611] text-[#E6F4EA] text-xs font-medium inline-flex items-center gap-1.5 hover:border-[#00FF88]/50 hover:text-[#00FF88] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]"
+          >
+            <span>Ver apresentação</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('tutorial')}
+            className="min-h-[40px] px-3.5 py-2 rounded-lg border border-[#00FF88]/40 bg-[#00FF88]/10 text-[#00FF88] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#00FF88]/20 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00FF88]"
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Tutorial completo ({progress.tutorialReadModules.length}/
+              {TUTORIAL_MODULES.length})
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Bento Grid Layout (12 columns on desktop, 1–2 columns on mobile) */}

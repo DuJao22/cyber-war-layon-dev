@@ -31,7 +31,10 @@ import {
 import {Layout} from './components/Layout';
 import {ToastStack} from './components/ToastStack';
 import {MissionCompleteModal} from './components/MissionCompleteModal';
-import {TutorialInviteModal} from './components/TutorialInviteModal';
+import {
+  OnboardingPresentation,
+  ONBOARDING_STORAGE_KEY,
+} from './components/OnboardingPresentation';
 import {DashboardView} from './components/DashboardView';
 import {TerminalView} from './components/TerminalView';
 import {MissionsView} from './components/MissionsView';
@@ -61,13 +64,36 @@ export default function App() {
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [missionModal, setMissionModal] = useState<MissionCompletionEvent | null>(null);
+  const [presentationOpen, setPresentationOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const seen = window.localStorage.getItem(ONBOARDING_STORAGE_KEY) === 'true';
+      if (seen) return false;
+      const saved = loadProgress();
+      // Do not interrupt returning players who already started playing
+      const hasProgress =
+        saved.xp > 0 ||
+        saved.commandsExecuted > 0 ||
+        saved.completedMissions.length > 0;
+      return !hasProgress;
+    } catch {
+      return false;
+    }
+  });
   const entryCounterRef = useRef(1);
 
-  const showTutorialInvite =
-    !progress.tutorialInviteDismissed &&
-    progress.commandsExecuted === 0 &&
-    progress.completedMissions.length === 0 &&
-    activeView === 'dashboard';
+  const hasExistingProgress =
+    progress.xp > 0 ||
+    progress.commandsExecuted > 0 ||
+    progress.completedMissions.length > 0;
+
+  const markOnboardingSeen = useCallback(() => {
+    try {
+      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  }, []);
 
   const nextId = (prefix: string) => {
     entryCounterRef.current += 1;
@@ -164,20 +190,28 @@ export default function App() {
     [pushToast]
   );
 
-  const handleDismissTutorialInvite = useCallback(() => {
+  const handleSkipPresentation = useCallback(() => {
+    markOnboardingSeen();
+    setPresentationOpen(false);
     commitProgress({
       ...progressRef.current,
       tutorialInviteDismissed: true,
     });
-  }, [commitProgress]);
+  }, [commitProgress, markOnboardingSeen]);
 
-  const handleOpenTutorialFromInvite = useCallback(() => {
+  const handleOpenPresentation = useCallback(() => {
+    setPresentationOpen(true);
+  }, []);
+
+  const handleOpenTutorialFromPresentation = useCallback(() => {
+    markOnboardingSeen();
+    setPresentationOpen(false);
     commitProgress({
       ...progressRef.current,
       tutorialInviteDismissed: true,
     });
     setActiveView('tutorial');
-  }, [commitProgress]);
+  }, [commitProgress, markOnboardingSeen]);
 
   const handleToggleReadTutorialModule = useCallback(
     (moduleId: string) => {
@@ -246,6 +280,25 @@ export default function App() {
     },
     [handleStartMission]
   );
+
+  const handleStartPlayingFromPresentation = useCallback(() => {
+    markOnboardingSeen();
+    setPresentationOpen(false);
+    const current = progressRef.current;
+    commitProgress({
+      ...current,
+      tutorialInviteDismissed: true,
+    });
+    const alreadyPlaying =
+      current.xp > 0 ||
+      current.commandsExecuted > 0 ||
+      current.completedMissions.length > 0;
+    if (alreadyPlaying) {
+      setActiveView('dashboard');
+    } else {
+      handleStartMission('mission-1');
+    }
+  }, [commitProgress, handleStartMission, markOnboardingSeen]);
 
   const handleClearActiveMission = useCallback(() => {
     commitProgress({...progressRef.current, activeMissionId: null});
@@ -566,6 +619,7 @@ export default function App() {
             progress={progress}
             onStartMission={handleStartMission}
             onNavigate={setActiveView}
+            onOpenPresentation={handleOpenPresentation}
           />
         )}
         {activeView === 'terminal' && (
@@ -588,6 +642,7 @@ export default function App() {
             progress={progress}
             onToggleReadModule={handleToggleReadTutorialModule}
             onPractice={handlePracticeFromTutorial}
+            onOpenPresentation={handleOpenPresentation}
           />
         )}
         {activeView === 'redteam' && (
@@ -615,10 +670,12 @@ export default function App() {
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
-      <TutorialInviteModal
-        open={showTutorialInvite}
-        onOpenTutorial={handleOpenTutorialFromInvite}
-        onSkip={handleDismissTutorialInvite}
+      <OnboardingPresentation
+        open={presentationOpen}
+        hasExistingProgress={hasExistingProgress}
+        onSkip={handleSkipPresentation}
+        onStartPlaying={handleStartPlayingFromPresentation}
+        onOpenTutorial={handleOpenTutorialFromPresentation}
       />
 
       <MissionCompleteModal

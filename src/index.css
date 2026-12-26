@@ -226,11 +226,125 @@
   animation: term-line-in 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes ob-scene-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ob-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes ob-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes ob-bar-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes ob-glow-pulse {
+  0%, 100% {
+    box-shadow: 0 0 18px -6px rgba(0, 255, 136, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 34px -4px rgba(0, 255, 136, 0.62);
+  }
+}
+
+@keyframes ob-scan-sweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(220%);
+    opacity: 0;
+  }
+}
+
+@keyframes ob-kinetic-word {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+.ob-kinetic-word {
+  display: inline-block;
+  animation: ob-kinetic-word 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, filter, transform;
+}
+
+.ob-scene-enter {
+  animation: ob-scene-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ob-float {
+  animation: ob-float 3.4s ease-in-out infinite;
+}
+
+.ob-pop {
+  animation: ob-pop 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ob-glow-pulse {
+  animation: ob-glow-pulse 2.4s ease-in-out infinite;
+}
+
+.ob-scan-sweep {
+  animation: ob-scan-sweep 2.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-cursor,
   .animate-fade-in,
-  .animate-term-line {
-    animation: none;
+  .animate-term-line,
+  .ob-kinetic-word,
+  .ob-scene-enter,
+  .ob-float,
+  .ob-pop,
+  .ob-glow-pulse,
+  .ob-scan-sweep {
+    animation: none !important;
+    filter: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
   .bento-card:hover,
   .bento-card-featured,
