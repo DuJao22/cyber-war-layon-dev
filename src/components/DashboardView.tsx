@@ -19,14 +19,18 @@ import {
 } from '../data/gameData';
 import {TUTORIAL_MODULES} from '../data/tutorialData';
 import type {GameProgress, ViewId} from '../types/game';
+import type {AuthAccountController} from '../hooks/useAuthAccount';
 import {
   getNextAvailableMission,
   getOverallProgressPercent,
   getRankForXp,
 } from '../lib/storage';
+import {GoogleAccountCard} from './GoogleAccountCard';
 
 interface DashboardViewProps {
   progress: GameProgress;
+  account: AuthAccountController;
+  operatorCode: string;
   isOnline: boolean;
   onStartMission: (missionId: string) => void;
   onNavigate: (view: ViewId) => void;
@@ -35,6 +39,8 @@ interface DashboardViewProps {
 
 export function DashboardView({
   progress,
+  account,
+  operatorCode,
   isOnline,
   onStartMission,
   onNavigate,
@@ -96,6 +102,27 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* Google Account Banner (optional — guest mode always works offline) */}
+      {!account.user && account.guestDismissedPrompt ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8BA393] px-1 -mt-2">
+          <span>Jogando como convidado (progresso salvo neste aparelho).</span>
+          <button
+            type="button"
+            onClick={() => void account.signInWithGoogle()}
+            className="text-[#00FF88] font-semibold hover:underline"
+          >
+            Entrar com Google
+          </button>
+        </div>
+      ) : (
+        <GoogleAccountCard
+          account={account}
+          variant="compact"
+          showGuestButton={!account.user}
+          operatorCode={operatorCode}
+        />
+      )}
 
       {/* Bento Grid Layout (12 columns on desktop, 1–2 columns on mobile) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-stretch">

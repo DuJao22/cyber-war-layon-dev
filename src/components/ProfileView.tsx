@@ -7,14 +7,23 @@ import {
   RED_TEAM_VULNERABILITIES,
 } from '../data/gameData';
 import type {GameProgress} from '../types/game';
+import type {AuthAccountController} from '../hooks/useAuthAccount';
 import {getRankForXp} from '../lib/storage';
+import {GoogleAccountCard} from './GoogleAccountCard';
 
 interface ProfileViewProps {
   progress: GameProgress;
+  account: AuthAccountController;
+  operatorCode: string;
   onResetProgress: () => void;
 }
 
-export function ProfileView({progress, onResetProgress}: ProfileViewProps) {
+export function ProfileView({
+  progress,
+  account,
+  operatorCode,
+  onResetProgress,
+}: ProfileViewProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const rankInfo = getRankForXp(progress.xp);
 
@@ -42,6 +51,14 @@ export function ProfileView({progress, onResetProgress}: ProfileViewProps) {
           <span>Reiniciar progresso</span>
         </button>
       </div>
+
+      {/* Google Account Card (Login / Logout / Sync Status) */}
+      <GoogleAccountCard
+        account={account}
+        variant="full"
+        showGuestButton={false}
+        operatorCode={operatorCode}
+      />
 
       {/* Operator Card with Textual Avatar */}
       <section className="cyber-card p-5 sm:p-6 cyber-glow-green flex flex-col sm:flex-row sm:items-center gap-5">

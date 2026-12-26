@@ -1,6 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
 import type {KeyboardEvent} from 'react';
-import type {DataConnection} from 'peerjs';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -22,6 +21,8 @@ import {
 } from 'lucide-react';
 import {COMMAND_DOCS} from '../data/gameData';
 import type {GameProgress} from '../types/game';
+import type {AuthAccountController} from '../hooks/useAuthAccount';
+import type {CloudUserProfile} from '../lib/cloudSync';
 import {getAutocompleteMatches} from '../lib/commandEngine';
 import {formatDurationMs, getRankForXp} from '../lib/storage';
 import {
@@ -37,18 +38,32 @@ import {
   getOnlineBattleXpReward,
 } from '../lib/battle/scoring';
 import {
-  PeerBattleSession,
-  formatPeerError,
-  isWebRTCSupported,
-} from '../lib/battle/peerTransport';
+  RoomServiceError,
+  attachRoomPresence,
+  createBattleRoom,
+  generateBattleSeed,
+  getSyncedNowMs,
+  joinBattleRoom,
+  leaveBattleRoom,
+  markRoomFinished,
+  markRoomPlaying,
+  requestRoomRematch,
+  safeRemoveRoom,
+  sendBattleInvite,
+  startRoomCountdown,
+  startRoomRematch,
+  subscribeBattleRoom,
+  subscribeServerTimeOffset,
+  updatePlayerBattleProgress,
+  updatePlayerReady,
+} from '../lib/battle/rtdbRoomService';
 import type {
-  PeerErrorInfo,
-  PeerIdentityPayload,
-  PeerWireMessage,
-} from '../lib/battle/peerTransport';
+  BattleRoomData,
+  RoomLocalProfile,
+  RoomPlayerData,
+} from '../lib/battle/rtdbRoomService';
 import {
-  generateRoomCode,
-  isValidConnectableCode,
+  isValidRoomCode,
   normalizeCodeInput,
 } from '../lib/battle/socialStorage';
 import type {FriendEntry, SocialState} from '../lib/battle/socialStorage';
@@ -57,15 +72,12 @@ import type {
   BattleMatchResult,
   BattlePlayerSnapshot,
 } from '../lib/battle/types';
+import {GoogleAccountCard} from './GoogleAccountCard';
 
-type OnlinePhase =
+type OnlineScreen =
   | 'menu'
-  | 'hosting'
-  | 'connecting'
-  | 'ready-lobby'
-  | 'countdown'
-  | 'playing'
-  | 'finished';
+  | 'loading'
+  | 'room';
 
 interface BattleLogItem {
   id: string;
@@ -75,11 +87,14 @@ interface BattleLogItem {
 
 interface OnlineBattleTabProps {
   progress: GameProgress;
+  account: AuthAccountController;
   social: SocialState;
+  friendProfiles: Record<string, CloudUserProfile>;
   isOnline: boolean;
   pendingFriendChallenge: FriendEntry | null;
   onClearPendingFriendChallenge: () => void;
-  onRegenerateOperatorCode: (newCode: string) => void;
+  pendingJoinRoomCode: string | null;
+  onClearPendingJoinRoomCode: () => void;
   onFinishBattle: (result: BattleMatchResult) => void;
   onGoToFriends: () => void;
   onGoToAI: () => void;
@@ -92,7 +107,7 @@ async function copyText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // fallback
+    // fallback below
   }
   try {
     const el = document.createElement('textarea');
@@ -109,573 +124,715 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function getInitials(name: string | null | undefined): string {
+  const clean = (name ?? 'OP').trim();
+  if (!clean) return 'OP';
+  const parts = clean.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function PlayerAvatar({
+  name,
+  photoURL,
+  accent,
+  online,
+}: {
+  name: string;
+  photoURL: string | null;
+  accent: 'green' | 'red';
+  online: boolean;
+}) {
+  const [imgErr, setImgErr] = useState(false);
+  const borderClass =
+    accent === 'green' ? 'border-[#00FF88]/50' : 'border-[#FF3B5C]/50';
+  const textClass = accent === 'green' ? 'text-[#00FF88]' : 'text-[#FF3B5C]';
+  const bgClass = accent === 'green' ? 'bg-[#0A140D]' : 'bg-[#190D10]';
+
+  return (
+    <div className="relative shrink-0">
+      {photoURL && !imgErr ? (
+        <img
+          src={photoURL}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgErr(true)}
+          className={`w-10 h-10 rounded-full border ${borderClass} object-cover`}
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className={`w-10 h-10 rounded-full border ${borderClass} ${bgClass} ${textClass} text-xs font-bold flex items-center justify-center`}
+        >
+          {getInitials(name)}
+        </div>
+      )}
+      <span
+        title={online ? 'Online na sala' : 'Desconectado'}
+        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[#0A100B] ${
+          online ? 'bg-[#00FF88]' : 'bg-[#FF3B5C]'
+        }`}
+      />
+    </div>
+  );
+}
+
+function playerToSnapshot(
+  player: RoomPlayerData | null | undefined,
+  fallbackId: string,
+  fallbackName: string,
+  isLocal: boolean
+): BattlePlayerSnapshot {
+  if (!player) {
+    return {
+      id: fallbackId,
+      name: fallbackName,
+      isLocal,
+      completedCount: 0,
+      errors: 0,
+      finishedAtMs: null,
+      score: 0,
+    };
+  }
+  return {
+    id: player.uid,
+    name: player.displayName || fallbackName,
+    isLocal,
+    completedCount: player.completedCount ?? 0,
+    errors: player.errors ?? 0,
+    finishedAtMs: player.finishedAtMs ?? null,
+    score: player.score ?? 0,
+  };
+}
+
 export function OnlineBattleTab({
   progress,
+  account,
   social,
+  friendProfiles,
   isOnline,
   pendingFriendChallenge,
   onClearPendingFriendChallenge,
-  onRegenerateOperatorCode,
+  pendingJoinRoomCode,
+  onClearPendingJoinRoomCode,
   onFinishBattle,
   onGoToFriends,
   onGoToAI,
 }: OnlineBattleTabProps) {
   const rankInfo = getRankForXp(progress.xp);
-  const localIdentity: PeerIdentityPayload = {
-    nickname: social.nickname,
-    rankName: rankInfo.current.name,
+  const myUid = account.user?.uid ?? '';
+  const displayName =
+    account.user?.displayName?.trim() || social.nickname || 'Operador';
+
+  const localProfile: RoomLocalProfile = {
+    uid: myUid,
+    displayName,
+    photoURL: account.user?.photoURL ?? null,
     operatorCode: social.operatorCode,
-    role: 'guest',
+    rankName: rankInfo.current.name,
+    xp: progress.xp,
   };
 
-  const webrtcOk = isWebRTCSupported();
+  const [screen, setScreen] = useState<OnlineScreen>('menu');
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [room, setRoom] = useState<BattleRoomData | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [lastAttemptCode, setLastAttemptCode] = useState<string | null>(null);
 
-  const [phase, setPhase] = useState<OnlinePhase>('menu');
-  const [roomCode, setRoomCode] = useState<string>('');
-  const [joinCodeInput, setJoinCodeInput] = useState<string>('');
-  const [lastTargetCode, setLastTargetCode] = useState<string>('');
+  const [loadingText, setLoadingText] = useState('Conectando à sala...');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
   const [copiedRoom, setCopiedRoom] = useState(false);
 
-  const [errorInfo, setErrorInfo] = useState<PeerErrorInfo | null>(null);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
-  const [listeningOperator, setListeningOperator] = useState(false);
-
-  const [incomingChallenge, setIncomingChallenge] = useState<{
-    conn: DataConnection;
-    identity: PeerIdentityPayload;
-  } | null>(null);
-
-  const [isHost, setIsHost] = useState(false);
-  const [opponentIdentity, setOpponentIdentity] =
-    useState<PeerIdentityPayload | null>(null);
-
-  const [localReady, setLocalReady] = useState(false);
-  const [opponentReady, setOpponentReady] = useState(false);
-
-  const [countdown, setCountdown] = useState(3);
-  const [challenges, setChallenges] = useState<BattleChallenge[]>([]);
+  const [countdownRemainingMs, setCountdownRemainingMs] = useState(3000);
   const [elapsedMs, setElapsedMs] = useState(0);
-
+  const [challenges, setChallenges] = useState<BattleChallenge[]>([]);
   const [localIndex, setLocalIndex] = useState(0);
   const [localErrors, setLocalErrors] = useState(0);
   const [localFinishedAtMs, setLocalFinishedAtMs] = useState<number | null>(null);
-  const [opponentSnap, setOpponentSnap] = useState<BattlePlayerSnapshot>({
-    id: 'remote',
-    name: 'Oponente',
-    isLocal: false,
-    completedCount: 0,
-    errors: 0,
-    finishedAtMs: null,
-    score: 0,
-  });
-
-  const [localRematchReady, setLocalRematchReady] = useState(false);
-  const [opponentRematchReady, setOpponentRematchReady] = useState(false);
-  const [opponentLeft, setOpponentLeft] = useState(false);
-
   const [result, setResult] = useState<BattleMatchResult | null>(null);
+  const [roundKeyRendered, setRoundKeyRendered] = useState<string | null>(null);
+
   const [battleLog, setBattleLog] = useState<BattleLogItem[]>([]);
   const [input, setInput] = useState('');
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
 
-  const sessionRef = useRef<PeerBattleSession | null>(null);
-  const phaseRef = useRef<OnlinePhase>('menu');
-  const isHostRef = useRef(false);
-  const localReadyRef = useRef(false);
-  const oppReadyRef = useRef(false);
-  const localRematchRef = useRef(false);
-  const oppRematchRef = useRef(false);
-  const localSnapRef = useRef<BattlePlayerSnapshot | null>(null);
-  const oppSnapRef = useRef<BattlePlayerSnapshot>(opponentSnap);
-  const oppIdentityRef = useRef<PeerIdentityPayload | null>(null);
-  const challengesRef = useRef<BattleChallenge[]>([]);
-  const startTimeRef = useRef<number>(0);
-  const resultReportedRef = useRef(false);
+  const rewardedRoundKeyRef = useRef<string | null>(null);
+  const matchInitRoundKeyRef = useRef<string | null>(null);
+  const markedPlayingRoundKeyRef = useRef<string | null>(null);
+  const rematchTriggeredKeyRef = useRef<string | null>(null);
+  const countdownStartTriggeredKeyRef = useRef<string | null>(null);
+  const lastOppProgressRef = useRef<string>('');
+  const activeRoomRef = useRef<BattleRoomData | null>(null);
+  const activeRoomCodeRef = useRef<string | null>(null);
+  const myUidRef = useRef<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const logCounterRef = useRef(1);
+  const disconnectGraceTimerRef = useRef<number | null>(null);
+  const intentionalLeaveRef = useRef(false);
 
-  phaseRef.current = phase;
-  isHostRef.current = isHost;
-  localReadyRef.current = localReady;
-  oppReadyRef.current = opponentReady;
-  localRematchRef.current = localRematchReady;
-  oppRematchRef.current = opponentRematchReady;
-  oppSnapRef.current = opponentSnap;
-  oppIdentityRef.current = opponentIdentity;
-  challengesRef.current = challenges;
+  activeRoomRef.current = room;
+  activeRoomCodeRef.current = activeRoomCode;
+  myUidRef.current = myUid;
 
   const pushLog = (tone: BattleLogItem['tone'], text: string) => {
     logCounterRef.current += 1;
-    const id = `olog-${Date.now()}-${logCounterRef.current}`;
+    const id = `rtdb-log-${Date.now()}-${logCounterRef.current}`;
     setBattleLog((prev) => [...prev.slice(-24), {id, tone, text}]);
   };
+
+  // Keep server clock offset in sync while mounted
+  useEffect(() => {
+    if (!isOnline || !account.user) return;
+    return subscribeServerTimeOffset();
+  }, [isOnline, account.user]);
 
   useEffect(() => {
     logEndRef.current?.scrollIntoView({behavior: 'auto', block: 'end'});
   }, [battleLog.length]);
 
-  const finishMatchNow = (
-    finalLocal: BattlePlayerSnapshot,
-    finalOpponent: BattlePlayerSnapshot,
-    forfeit = false
-  ) => {
-    if (resultReportedRef.current) return;
-    resultReportedRef.current = true;
-    sessionRef.current?.setInBattle(false);
-
-    const winner = forfeit ? 'local' : determineBattleWinner(finalLocal, finalOpponent);
-    const xpEarned = getOnlineBattleXpReward(winner, forfeit);
-    const matchElapsed =
-      finalLocal.finishedAtMs ?? Math.max(0, Date.now() - startTimeRef.current);
-    const isNewBestTime =
-      winner === 'local' &&
-      !forfeit &&
-      finalLocal.finishedAtMs !== null &&
-      (progress.battleBestTimeMs === null ||
-        finalLocal.finishedAtMs < progress.battleBestTimeMs);
-
-    const matchResult: BattleMatchResult = {
-      winner,
-      mode: 'pvp',
-      difficulty: 'operador',
-      totalChallenges: challengesRef.current.length || BATTLE_TOTAL_CHALLENGES,
-      elapsedMs: matchElapsed,
-      local: finalLocal,
-      opponent: finalOpponent,
-      xpEarned,
-      isNewBestTime,
-      forfeit,
-    };
-
-    setLocalRematchReady(false);
-    setOpponentRematchReady(false);
-    setResult(matchResult);
-    setPhase('finished');
-    onFinishBattle(matchResult);
+  const clearGraceTimer = () => {
+    if (disconnectGraceTimerRef.current !== null) {
+      window.clearTimeout(disconnectGraceTimerRef.current);
+      disconnectGraceTimerRef.current = null;
+    }
   };
 
-  const beginSeededMatch = (seed: number, count: number) => {
-    const drawn = drawBattleChallenges(seed, count);
-    challengesRef.current = drawn;
+  const resetLocalRoundState = (seed: number, totalCount: number) => {
+    const drawn = drawBattleChallenges(seed, totalCount);
     setChallenges(drawn);
     setLocalIndex(0);
     setLocalErrors(0);
     setLocalFinishedAtMs(null);
     setElapsedMs(0);
     setResult(null);
-    setOpponentLeft(false);
-    setLocalRematchReady(false);
-    setOpponentRematchReady(false);
     setInput('');
     setCmdHistory([]);
     setHistoryIndex(-1);
-
-    const freshLocal: BattlePlayerSnapshot = {
-      id: social.operatorCode,
-      name: social.nickname,
-      isLocal: true,
-      completedCount: 0,
-      errors: 0,
-      finishedAtMs: null,
-      score: 0,
-    };
-    const freshOpp: BattlePlayerSnapshot = {
-      id: oppIdentityRef.current?.operatorCode ?? 'remote',
-      name: oppIdentityRef.current?.nickname ?? 'Oponente',
-      isLocal: false,
-      completedCount: 0,
-      errors: 0,
-      finishedAtMs: null,
-      score: 0,
-    };
-    localSnapRef.current = freshLocal;
-    oppSnapRef.current = freshOpp;
-    setOpponentSnap(freshOpp);
-    resultReportedRef.current = false;
-
+    lastOppProgressRef.current = '';
     setBattleLog([
       {
-        id: `ostart-${seed}`,
+        id: `start-${seed}`,
         tone: 'info',
-        text: 'Batalha online iniciada! Mesma sequência de 8 desafios para os dois.',
+        text: `Batalha iniciada! Mesma sequência de ${totalCount} desafios para os dois.`,
       },
     ]);
-    sessionRef.current?.setInBattle(true);
-    setCountdown(3);
-    setPhase('countdown');
   };
 
-  const maybeStartAsHost = (myReady: boolean, theirReady: boolean) => {
-    if (!isHostRef.current || !myReady || !theirReady) return;
-    if (phaseRef.current !== 'ready-lobby' && phaseRef.current !== 'finished') return;
-    const seed = (Date.now() ^ Math.floor(Math.random() * 1_000_000)) >>> 0;
-    sessionRef.current?.send({
-      type: 'start',
-      seed,
-      totalChallenges: BATTLE_TOTAL_CHALLENGES,
-    });
-    beginSeededMatch(seed, BATTLE_TOTAL_CHALLENGES);
+  const resetRoomSessionUI = (
+    message?: string | null,
+    error?: string | null
+  ) => {
+    clearGraceTimer();
+    setActiveRoomCode(null);
+    setRoom(null);
+    setScreen('menu');
+    setResult(null);
+    setRoundKeyRendered(null);
+    setInviteNote(null);
+    setStatusNote(message ?? null);
+    setErrorMsg(error ?? null);
+    setLocalIndex(0);
+    setLocalErrors(0);
+    setLocalFinishedAtMs(null);
+    setElapsedMs(0);
+    setInput('');
+    matchInitRoundKeyRef.current = null;
+    markedPlayingRoundKeyRef.current = null;
+    countdownStartTriggeredKeyRef.current = null;
+    rematchTriggeredKeyRef.current = null;
   };
 
-  const handleWireMessage = (msg: PeerWireMessage) => {
-    if (msg.type === 'ready') {
-      setOpponentReady(msg.ready);
-      oppReadyRef.current = msg.ready;
-      maybeStartAsHost(localReadyRef.current, msg.ready);
-      return;
-    }
+  const finalizeRoundOnce = (
+    currentRoom: BattleRoomData,
+    forfeitByUid: string | null
+  ) => {
+    const roundKey = `${currentRoom.code}#${currentRoom.matchRound}`;
+    if (rewardedRoundKeyRef.current === roundKey) return;
+    rewardedRoundKeyRef.current = roundKey;
 
-    if (msg.type === 'start') {
-      beginSeededMatch(msg.seed, msg.totalChallenges);
-      return;
-    }
+    const uid = myUidRef.current;
+    const isHost = currentRoom.hostUid === uid;
+    const oppUid = isHost ? currentRoom.guestUid : currentRoom.hostUid;
+    const myData = currentRoom.players?.[uid];
+    const oppData = oppUid ? currentRoom.players?.[oppUid] : null;
 
-    if (msg.type === 'progress') {
-      oppSnapRef.current = msg.snapshot;
-      setOpponentSnap(msg.snapshot);
-      pushLog(
-        'opp',
-        `${msg.snapshot.name} avançou para ${msg.snapshot.completedCount}/${challengesRef.current.length}.`
-      );
-      return;
-    }
+    const localSnap = playerToSnapshot(
+      myData,
+      uid,
+      displayName,
+      true
+    );
+    const oppSnap = playerToSnapshot(
+      oppData,
+      oppUid ?? 'remote',
+      oppData?.displayName ?? 'Oponente',
+      false
+    );
 
-    if (msg.type === 'error_step') {
-      oppSnapRef.current = msg.snapshot;
-      setOpponentSnap(msg.snapshot);
-      pushLog('opp', `${msg.snapshot.name} errou um comando (-25 pts).`);
-      return;
-    }
+    const isForfeitWin = Boolean(forfeitByUid && forfeitByUid !== uid);
+    const winner = isForfeitWin
+      ? 'local'
+      : forfeitByUid === uid
+        ? 'opponent'
+        : determineBattleWinner(localSnap, oppSnap);
+    const xpEarned = getOnlineBattleXpReward(winner, isForfeitWin);
 
-    if (msg.type === 'finish') {
-      oppSnapRef.current = msg.snapshot;
-      setOpponentSnap(msg.snapshot);
-      pushLog(
-        'opp',
-        `${msg.snapshot.name} finalizou em ${formatDurationMs(
-          msg.snapshot.finishedAtMs ?? 0
-        )}!`
-      );
-      if (localSnapRef.current?.finishedAtMs !== null && localSnapRef.current) {
-        finishMatchNow(localSnapRef.current, msg.snapshot, false);
-      }
-      return;
-    }
+    const matchElapsed =
+      localSnap.finishedAtMs ??
+      (currentRoom.matchStartAtMs
+        ? Math.max(0, getSyncedNowMs() - currentRoom.matchStartAtMs)
+        : elapsedMs);
 
-    if (msg.type === 'rematch_ready') {
-      setOpponentRematchReady(msg.ready);
-      oppRematchRef.current = msg.ready;
-      if (isHostRef.current && localRematchRef.current && msg.ready) {
-        const seed = (Date.now() ^ Math.floor(Math.random() * 1_000_000)) >>> 0;
-        sessionRef.current?.send({
-          type: 'start',
-          seed,
-          totalChallenges: BATTLE_TOTAL_CHALLENGES,
-        });
-        beginSeededMatch(seed, BATTLE_TOTAL_CHALLENGES);
-      }
-      return;
-    }
+    const isNewBestTime =
+      winner === 'local' &&
+      !isForfeitWin &&
+      localSnap.finishedAtMs !== null &&
+      (progress.battleBestTimeMs === null ||
+        localSnap.finishedAtMs < progress.battleBestTimeMs);
 
-    if (msg.type === 'leave') {
-      setOpponentLeft(true);
-      if (phaseRef.current === 'playing' || phaseRef.current === 'countdown') {
-        const fallbackLocal = localSnapRef.current ?? {
-          id: social.operatorCode,
-          name: social.nickname,
-          isLocal: true,
-          completedCount: 0,
-          errors: 0,
-          finishedAtMs: null,
-          score: 0,
-        };
-        finishMatchNow(fallbackLocal, oppSnapRef.current, true);
-      } else {
-        setStatusNote('O oponente saiu da sala.');
-        setPhase('menu');
-        setOpponentIdentity(null);
-      }
-    }
+    const matchResult: BattleMatchResult = {
+      winner,
+      mode: 'pvp',
+      difficulty: 'operador',
+      totalChallenges: currentRoom.totalChallenges || BATTLE_TOTAL_CHALLENGES,
+      elapsedMs: matchElapsed,
+      local: localSnap,
+      opponent: oppSnap,
+      xpEarned,
+      isNewBestTime,
+      forfeit: isForfeitWin,
+    };
+
+    setRoundKeyRendered(roundKey);
+    setResult(matchResult);
+    onFinishBattle(matchResult);
   };
 
-  const handleRemoteDisconnect = () => {
-    setOpponentLeft(true);
-    if (phaseRef.current === 'playing' || phaseRef.current === 'countdown') {
-      const fallbackLocal = localSnapRef.current ?? {
-        id: social.operatorCode,
-        name: social.nickname,
-        isLocal: true,
-        completedCount: 0,
-        errors: 0,
-        finishedAtMs: null,
-        score: 0,
-      };
-      finishMatchNow(fallbackLocal, oppSnapRef.current, true);
-    } else if (phaseRef.current === 'ready-lobby') {
-      setErrorInfo(formatPeerError('disconnected'));
-      setOpponentIdentity(null);
-      setLocalReady(false);
-      setOpponentReady(false);
-      setPhase('menu');
-    }
-  };
+  // Subscribe to active RTDB room + attach real presence / onDisconnect
+  useEffect(() => {
+    if (!activeRoomCode || !myUid || !isOnline) return;
+    intentionalLeaveRef.current = false;
 
-  const ensureSession = () => {
-    if (!sessionRef.current) {
-      sessionRef.current = new PeerBattleSession({});
-    }
-    sessionRef.current.setCallbacks({
-      onRegistered: (activeCode, _peerId, regenerated) => {
-        if (regenerated && activeCode.startsWith('CW-')) {
-          onRegenerateOperatorCode(activeCode);
-        }
-        if (phaseRef.current === 'hosting') {
-          setRoomCode(activeCode);
-          setStatusNote('Sala pronta! Envie o código abaixo para seu amigo.');
-        } else {
-          setListeningOperator(true);
-        }
-      },
-      onIncomingConnection: (conn, identity) => {
-        setIncomingChallenge({conn, identity});
-        setErrorInfo(null);
-      },
-      onConnected: (identity, hostRole) => {
-        setIncomingChallenge(null);
-        setErrorInfo(null);
-        setStatusNote(null);
-        setIsHost(hostRole);
-        isHostRef.current = hostRole;
-        setOpponentIdentity(identity);
-        oppIdentityRef.current = identity;
-        setOpponentSnap({
-          id: identity.operatorCode,
-          name: identity.nickname,
-          isLocal: false,
-          completedCount: 0,
-          errors: 0,
-          finishedAtMs: null,
-          score: 0,
-        });
-        setLocalReady(false);
-        setOpponentReady(false);
-        localReadyRef.current = false;
-        oppReadyRef.current = false;
-        setOpponentLeft(false);
-        setPhase('ready-lobby');
-      },
-      onMessage: handleWireMessage,
-      onDisconnected: () => handleRemoteDisconnect(),
-      onError: (err) => {
-        setErrorInfo(err);
+    const detachPresence = attachRoomPresence(activeRoomCode, myUid);
+    const unsubRoom = subscribeBattleRoom(
+      activeRoomCode,
+      (data) => {
+        setRoom(data);
+        setScreen('room');
+
+        const isHost = data.hostUid === myUid;
+        const oppUid = isHost ? data.guestUid : data.hostUid;
+        const myPlayer = data.players?.[myUid];
+        const oppPlayer = oppUid ? data.players?.[oppUid] : null;
+        const roundKey = `${data.code}#${data.matchRound}`;
+
+        // Reset local round data when a new round (initial or rematch) begins
         if (
-          err.kind === 'peer-unavailable' ||
-          err.kind === 'timeout' ||
-          err.kind === 'busy' ||
-          err.kind === 'invalid-code' ||
-          err.kind === 'no-webrtc'
+          (data.status === 'countdown' || data.status === 'playing') &&
+          matchInitRoundKeyRef.current !== roundKey
         ) {
-          if (phaseRef.current === 'connecting') {
-            setPhase('menu');
+          matchInitRoundKeyRef.current = roundKey;
+          setRoundKeyRendered(null);
+          resetLocalRoundState(
+            data.seed,
+            data.totalChallenges || BATTLE_TOTAL_CHALLENGES
+          );
+        }
+
+        // Host triggers countdown when both players mark "Estou pronto"
+        if (
+          isHost &&
+          data.status === 'waiting' &&
+          myPlayer?.ready &&
+          oppPlayer?.ready &&
+          !oppPlayer.left &&
+          countdownStartTriggeredKeyRef.current !== roundKey
+        ) {
+          countdownStartTriggeredKeyRef.current = roundKey;
+          void startRoomCountdown(
+            data.code,
+            generateBattleSeed(),
+            BATTLE_TOTAL_CHALLENGES
+          ).catch(() => {
+            countdownStartTriggeredKeyRef.current = null;
+          });
+        }
+
+        // Live opponent progress notifications during playing
+        if (data.status === 'playing' && oppPlayer) {
+          const sig = `${oppPlayer.completedCount}:${oppPlayer.errors}:${oppPlayer.finishedAtMs ?? ''}`;
+          if (lastOppProgressRef.current && lastOppProgressRef.current !== sig) {
+            const [prevDoneStr, prevErrStr, prevFin] =
+              lastOppProgressRef.current.split(':');
+            const prevDone = Number(prevDoneStr);
+            const prevErr = Number(prevErrStr);
+            if (oppPlayer.finishedAtMs !== null && !prevFin) {
+              pushLog(
+                'opp',
+                `${oppPlayer.displayName} finalizou em ${formatDurationMs(
+                  oppPlayer.finishedAtMs
+                )}!`
+              );
+            } else if (oppPlayer.completedCount > prevDone) {
+              pushLog(
+                'opp',
+                `${oppPlayer.displayName} avançou para ${oppPlayer.completedCount}/${data.totalChallenges}.`
+              );
+            } else if (oppPlayer.errors > prevErr) {
+              pushLog(
+                'opp',
+                `${oppPlayer.displayName} errou um comando (-${BATTLE_SCORING.errorPenalty} pts).`
+              );
+            }
+          }
+          lastOppProgressRef.current = sig;
+        }
+
+        const maybeLaunchRematch = () => {
+          if (
+            isHost &&
+            myPlayer?.rematchReady &&
+            oppPlayer?.rematchReady &&
+            !oppPlayer.left &&
+            rematchTriggeredKeyRef.current !== roundKey
+          ) {
+            rematchTriggeredKeyRef.current = roundKey;
+            void startRoomRematch(
+              data.code,
+              [data.hostUid, oppUid].filter(Boolean) as string[],
+              data.matchRound + 1,
+              generateBattleSeed(),
+              BATTLE_TOTAL_CHALLENGES
+            ).catch(() => {
+              rematchTriggeredKeyRef.current = null;
+            });
+          }
+        };
+
+        // Both finished -> finalize cleanly (same winner calculation on both devices)
+        if (
+          (data.status === 'playing' || data.status === 'finished') &&
+          myPlayer?.finishedAtMs !== null &&
+          myPlayer?.finishedAtMs !== undefined &&
+          oppPlayer?.finishedAtMs !== null &&
+          oppPlayer?.finishedAtMs !== undefined
+        ) {
+          if (isHost && data.status !== 'finished') {
+            void markRoomFinished(data.code, null).catch(() => {});
+          }
+          finalizeRoundOnce(data, null);
+          clearGraceTimer();
+          maybeLaunchRematch();
+          return;
+        }
+
+        // Explicit forfeit / abandoned status
+        if (data.status === 'abandoned' && data.forfeitByUid) {
+          clearGraceTimer();
+          if (
+            matchInitRoundKeyRef.current === roundKey ||
+            rewardedRoundKeyRef.current === roundKey
+          ) {
+            finalizeRoundOnce(data, data.forfeitByUid);
+          } else {
+            resetRoomSessionUI('O oponente saiu da sala antes da partida começar.');
+          }
+          return;
+        }
+
+        // Finished status without both finishedAtMs (e.g., synced from host)
+        if (data.status === 'finished') {
+          clearGraceTimer();
+          finalizeRoundOnce(data, data.forfeitByUid ?? null);
+          maybeLaunchRematch();
+          return;
+        }
+
+        // Detect mid-battle opponent disconnect via presence / onDisconnect
+        if (
+          (data.status === 'countdown' || data.status === 'playing') &&
+          oppUid &&
+          oppPlayer
+        ) {
+          if (oppPlayer.left === true) {
+            clearGraceTimer();
+            void markRoomFinished(data.code, oppUid).catch(() => {});
+            finalizeRoundOnce(data, oppUid);
+            return;
+          }
+          if (oppPlayer.connected === false) {
+            if (disconnectGraceTimerRef.current === null) {
+              disconnectGraceTimerRef.current = window.setTimeout(() => {
+                disconnectGraceTimerRef.current = null;
+                const latest = activeRoomRef.current;
+                if (!latest || latest.code !== data.code) return;
+                const latestOpp = latest.players?.[oppUid];
+                if (
+                  latestOpp &&
+                  (latestOpp.connected === false || latestOpp.left === true) &&
+                  (latest.status === 'countdown' || latest.status === 'playing')
+                ) {
+                  void markRoomFinished(latest.code, oppUid).catch(() => {});
+                  finalizeRoundOnce(latest, oppUid);
+                }
+              }, 2500);
+            }
+          } else {
+            clearGraceTimer();
           }
         }
       },
-    });
-    return sessionRef.current;
-  };
+      () => {
+        // Room was removed from RTDB
+        if (intentionalLeaveRef.current) return;
+        const latest = activeRoomRef.current;
+        if (
+          latest &&
+          (latest.status === 'countdown' || latest.status === 'playing') &&
+          rewardedRoundKeyRef.current !== `${latest.code}#${latest.matchRound}`
+        ) {
+          const oppUid =
+            latest.hostUid === myUid ? latest.guestUid : latest.hostUid;
+          finalizeRoundOnce(latest, oppUid ?? 'remote');
+          setStatusNote('A sala foi encerrada pelo oponente.');
+        } else {
+          resetRoomSessionUI('Esta sala foi encerrada ou expirou.');
+        }
+      },
+      (err) => {
+        setErrorMsg(err.message);
+      }
+    );
 
-  // Start listening on operator code while online in the Online tab menu
-  useEffect(() => {
-    if (!isOnline || !webrtcOk) return;
-    const session = ensureSession();
-    if (phase === 'menu' && !session.hasActiveConnection && !listeningOperator) {
-      session.register(
-        social.operatorCode,
-        'operator',
-        {...localIdentity, role: 'host'},
-        'ask'
-      );
-    }
+    return () => {
+      clearGraceTimer();
+      unsubRoom();
+      detachPresence();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline, webrtcOk, phase]);
+  }, [activeRoomCode, myUid, isOnline]);
 
-  // Clean up PeerJS session on unmount
+  // Clean up room if user switches tabs/unmounts mid-session
   useEffect(() => {
     return () => {
-      sessionRef.current?.send({type: 'leave'});
-      sessionRef.current?.destroy();
-      sessionRef.current = null;
+      const code = activeRoomCodeRef.current;
+      const uid = myUidRef.current;
+      const latest = activeRoomRef.current;
+      if (!code || !uid) return;
+      if (latest?.status === 'countdown' || latest?.status === 'playing') {
+        void leaveBattleRoom(code, uid, {markAbandoned: true});
+      } else if (latest?.status === 'waiting' && latest.hostUid === uid && !latest.guestUid) {
+        void safeRemoveRoom(code);
+      } else {
+        void leaveBattleRoom(code, uid);
+      }
     };
   }, []);
 
-  // Trigger direct challenge when user clicks "Desafiar" on a saved Friend
+  // Synchronized countdown driven by serverTimeOffset
+  useEffect(() => {
+    if (!room || room.status !== 'countdown' || !room.matchStartAtMs) return;
+    const roundKey = `${room.code}#${room.matchRound}`;
+
+    const tick = () => {
+      const remaining = room.matchStartAtMs! - getSyncedNowMs();
+      setCountdownRemainingMs(Math.max(0, remaining));
+      if (
+        remaining <= 0 &&
+        room.hostUid === myUid &&
+        markedPlayingRoundKeyRef.current !== roundKey
+      ) {
+        markedPlayingRoundKeyRef.current = roundKey;
+        void markRoomPlaying(room.code).catch(() => {
+          markedPlayingRoundKeyRef.current = null;
+        });
+      }
+    };
+
+    tick();
+    const id = window.setInterval(tick, 100);
+    return () => window.clearInterval(id);
+  }, [room, myUid]);
+
+  // Live elapsed timer during active play
+  const isPlayingLive =
+    room !== null &&
+    (room.status === 'playing' ||
+      (room.status === 'countdown' && countdownRemainingMs <= 0)) &&
+    localFinishedAtMs === null &&
+    roundKeyRendered !== `${room.code}#${room.matchRound}`;
+
+  useEffect(() => {
+    if (!isPlayingLive || !room?.matchStartAtMs) return;
+    const startAt = room.matchStartAtMs;
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 60);
+    const id = window.setInterval(() => {
+      setElapsedMs(Math.max(0, getSyncedNowMs() - startAt));
+    }, 100);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.clearInterval(id);
+    };
+  }, [isPlayingLive, room?.matchStartAtMs]);
+
+  const handleCreateRoom = async (inviteFriend?: FriendEntry) => {
+    if (!account.user || !isOnline) return;
+    setErrorMsg(null);
+    setStatusNote(null);
+    setInviteNote(null);
+    setLoadingText(
+      inviteFriend
+        ? `Criando sala para desafiar ${inviteFriend.name}...`
+        : 'Criando sala no Realtime Database...'
+    );
+    setScreen('loading');
+
+    try {
+      const created = await createBattleRoom(localProfile);
+      setRoom(created);
+      setActiveRoomCode(created.code);
+      setScreen('room');
+
+      if (inviteFriend) {
+        if (inviteFriend.uid) {
+          try {
+            await sendBattleInvite(inviteFriend.uid, localProfile, created.code);
+            const isFriendOnline =
+              friendProfiles[inviteFriend.uid]?.presence === 'online';
+            setInviteNote(
+              isFriendOnline
+                ? `Convite enviado para ${inviteFriend.name}! Ou compartilhe o código ${created.code}.`
+                : `Convite salvo para ${inviteFriend.name} (parece offline agora). Compartilhe o código ${created.code} para entrar direto.`
+            );
+          } catch {
+            setInviteNote(
+              `Não foi possível enviar notificação automática. Compartilhe o código ${created.code} com ${inviteFriend.name}.`
+            );
+          }
+        } else {
+          setInviteNote(
+            `${inviteFriend.name} não está vinculado a uma conta Google. Compartilhe o código ${created.code} para ele entrar na sala.`
+          );
+        }
+      }
+    } catch (err) {
+      const msg =
+        err instanceof RoomServiceError
+          ? err.message
+          : 'Não foi possível criar a sala agora. Tente novamente.';
+      setErrorMsg(msg);
+      setScreen('menu');
+    }
+  };
+
+  const handleJoinRoom = async (rawCode: string) => {
+    if (!account.user || !isOnline) return;
+    const clean = normalizeCodeInput(rawCode);
+    setErrorMsg(null);
+    setStatusNote(null);
+    setInviteNote(null);
+
+    if (!isValidRoomCode(clean)) {
+      setErrorMsg('Código de sala inválido. Use o formato RM-XXXXXX.');
+      return;
+    }
+
+    setLastAttemptCode(clean);
+    setLoadingText(`Entrando na sala ${clean}...`);
+    setScreen('loading');
+
+    try {
+      const joined = await joinBattleRoom(clean, localProfile);
+      setRoom(joined);
+      setActiveRoomCode(joined.code);
+      setScreen('room');
+    } catch (err) {
+      const msg =
+        err instanceof RoomServiceError
+          ? err.message
+          : 'Não foi possível entrar na sala. Tente novamente.';
+      setErrorMsg(msg);
+      setScreen('menu');
+    }
+  };
+
+  // Auto-handle "Desafiar" from FriendsTab
   useEffect(() => {
     if (!pendingFriendChallenge) return;
-    const target = pendingFriendChallenge.code;
+    if (!account.user || !isOnline) return;
+    const target = pendingFriendChallenge;
     onClearPendingFriendChallenge();
-    if (!isOnline) {
-      setErrorInfo(
-        formatPeerError(
-          'network',
-          'Você está offline. Conecte-se à internet para desafiar amigos.'
-        )
-      );
-      return;
-    }
-    handleJoinCode(target, pendingFriendChallenge.name);
+    void handleCreateRoom(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingFriendChallenge]);
+  }, [pendingFriendChallenge, account.user?.uid, isOnline]);
 
-  // Synchronized countdown timer
+  // Auto-handle accepting global invite banner
   useEffect(() => {
-    if (phase !== 'countdown') return;
-    if (countdown <= 0) {
-      startTimeRef.current = Date.now();
-      setPhase('playing');
-      window.setTimeout(() => inputRef.current?.focus(), 60);
-      return;
-    }
-    const timer = window.setTimeout(() => setCountdown((c) => c - 1), 800);
-    return () => window.clearTimeout(timer);
-  }, [phase, countdown]);
+    if (!pendingJoinRoomCode) return;
+    if (!account.user || !isOnline) return;
+    const code = pendingJoinRoomCode;
+    onClearPendingJoinRoomCode();
+    setJoinCodeInput(code);
+    void handleJoinRoom(code);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingJoinRoomCode, account.user?.uid, isOnline]);
 
-  // Live timer during playing
-  useEffect(() => {
-    if (phase !== 'playing' || localFinishedAtMs !== null) return;
-    const id = window.setInterval(() => {
-      setElapsedMs(Date.now() - startTimeRef.current);
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [phase, localFinishedAtMs]);
+  const handleLeaveRoom = async () => {
+    intentionalLeaveRef.current = true;
+    const current = room;
+    const code = activeRoomCode;
+    if (current && code && myUid) {
+      const oppUid = current.hostUid === myUid ? current.guestUid : current.hostUid;
+      const oppPlayer = oppUid ? current.players?.[oppUid] : null;
+      const oppAbsent = !oppUid || !oppPlayer || oppPlayer.left === true;
 
-  const handleCreateRoom = () => {
-    setErrorInfo(null);
-    if (!isOnline) {
-      setErrorInfo(
-        formatPeerError('network', 'Você está offline no momento.')
-      );
-      return;
+      if (current.status === 'countdown' || current.status === 'playing') {
+        await leaveBattleRoom(code, myUid, {
+          markAbandoned: !oppAbsent,
+          removeRoom: oppAbsent,
+        });
+      } else if (
+        current.status === 'finished' ||
+        current.status === 'abandoned' ||
+        (current.status === 'waiting' && oppAbsent)
+      ) {
+        await leaveBattleRoom(code, myUid, {removeRoom: true});
+      } else {
+        await leaveBattleRoom(code, myUid, {removeRoom: false});
+      }
     }
-    if (!webrtcOk) {
-      setErrorInfo(formatPeerError('no-webrtc'));
-      return;
-    }
-    const newCode = generateRoomCode();
-    setRoomCode(newCode);
-    setListeningOperator(false);
-    setStatusNote('Registrando sala no servidor público PeerJS...');
-    setPhase('hosting');
-
-    const session = ensureSession();
-    session.register(
-      newCode,
-      'room',
-      {...localIdentity, role: 'host', roomCode: newCode},
-      'auto-accept'
-    );
+    resetRoomSessionUI();
   };
 
-  const handleJoinCode = (rawTarget: string, label?: string) => {
-    setErrorInfo(null);
-    if (!isOnline) {
-      setErrorInfo(
-        formatPeerError('network', 'Você está offline no momento.')
-      );
-      return;
-    }
-    if (!webrtcOk) {
-      setErrorInfo(formatPeerError('no-webrtc'));
-      return;
-    }
-    const normalized = normalizeCodeInput(rawTarget);
-    if (!isValidConnectableCode(normalized)) {
-      setErrorInfo(formatPeerError('invalid-code'));
-      return;
-    }
-    if (normalized === social.operatorCode) {
-      setErrorInfo(
-        formatPeerError('invalid-code', 'Você não pode entrar no próprio código.')
-      );
-      return;
-    }
-    setLastTargetCode(normalized);
-    setStatusNote(
-      `Conectando a ${label ? `${label} (${normalized})` : normalized}... aguardando resposta (até 15s).`
-    );
-    setPhase('connecting');
-
-    const session = ensureSession();
-    session.connectToCode(normalized, {...localIdentity, role: 'guest'});
-  };
-
-  const handleCancelConnection = () => {
-    sessionRef.current?.closeConnection();
-    setStatusNote(null);
-    setErrorInfo(null);
-    setPhase('menu');
-    setListeningOperator(false);
-  };
-
-  const handleToggleReady = () => {
-    const next = !localReady;
-    setLocalReady(next);
-    localReadyRef.current = next;
-    sessionRef.current?.send({type: 'ready', ready: next});
-    maybeStartAsHost(next, oppReadyRef.current);
-  };
-
-  const handleLeaveRoom = () => {
-    sessionRef.current?.send({type: 'leave'});
-    sessionRef.current?.closeConnection();
-    setOpponentIdentity(null);
-    setLocalReady(false);
-    setOpponentReady(false);
-    setLocalRematchReady(false);
-    setOpponentRematchReady(false);
-    setResult(null);
-    setStatusNote(null);
-    setErrorInfo(null);
-    setPhase('menu');
-    setListeningOperator(false);
-  };
-
-  const handleRequestRematch = () => {
-    const next = !localRematchReady;
-    setLocalRematchReady(next);
-    localRematchRef.current = next;
-    sessionRef.current?.send({type: 'rematch_ready', ready: next});
-    if (isHostRef.current && next && oppRematchRef.current) {
-      const seed = (Date.now() ^ Math.floor(Math.random() * 1_000_000)) >>> 0;
-      sessionRef.current?.send({
-        type: 'start',
-        seed,
-        totalChallenges: BATTLE_TOTAL_CHALLENGES,
-      });
-      beginSeededMatch(seed, BATTLE_TOTAL_CHALLENGES);
+  const handleToggleReady = async () => {
+    if (!room || !myUid) return;
+    const currentReady = Boolean(room.players?.[myUid]?.ready);
+    try {
+      await updatePlayerReady(room.code, myUid, !currentReady);
+    } catch {
+      setErrorMsg('Falha ao atualizar status "Estou pronto". Tente novamente.');
     }
   };
 
-  const handleAcceptIncoming = () => {
-    if (!incomingChallenge) return;
-    const session = ensureSession();
-    session.acceptIncoming(
-      incomingChallenge.conn,
-      {...localIdentity, role: 'host'},
-      incomingChallenge.identity
-    );
-  };
-
-  const handleDeclineIncoming = () => {
-    if (!incomingChallenge) return;
-    sessionRef.current?.declineIncoming(incomingChallenge.conn);
-    setIncomingChallenge(null);
+  const handleToggleRematch = async () => {
+    if (!room || !myUid) return;
+    const currentReady = Boolean(room.players?.[myUid]?.rematchReady);
+    try {
+      await requestRoomRematch(room.code, myUid, !currentReady);
+    } catch {
+      setErrorMsg('Falha ao confirmar revanche. Tente novamente.');
+    }
   };
 
   const handleCopyRoom = async () => {
-    if (!roomCode) return;
-    const ok = await copyText(roomCode);
+    if (!room?.code) return;
+    const ok = await copyText(room.code);
     if (ok) {
       setCopiedRoom(true);
       window.setTimeout(() => setCopiedRoom(false), 2000);
@@ -683,11 +840,11 @@ export function OnlineBattleTab({
   };
 
   const handleShareRoom = async () => {
-    if (!roomCode) return;
-    const text = `Batalha online no CYBER WAR! Entre com o código da sala: ${roomCode}`;
+    if (!room?.code) return;
+    const text = `Batalha online no CYBER WAR! Entre na sala: ${room.code}`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
-        await navigator.share({title: 'CYBER WAR — Sala Online', text});
+        await navigator.share({title: 'CYBER WAR — Batalha Online', text});
         return;
       } catch {
         // fallback to copy
@@ -696,8 +853,8 @@ export function OnlineBattleTab({
     await handleCopyRoom();
   };
 
+  const totalCount = room?.totalChallenges || BATTLE_TOTAL_CHALLENGES;
   const currentChallenge = challenges[localIndex] ?? null;
-  const totalCount = challenges.length || BATTLE_TOTAL_CHALLENGES;
   const localScore = calculateBattleScore(
     localIndex,
     localErrors,
@@ -706,7 +863,12 @@ export function OnlineBattleTab({
   );
 
   const handleSubmitCommand = () => {
-    if (phase !== 'playing' || !currentChallenge || localFinishedAtMs !== null) {
+    if (
+      !room ||
+      !currentChallenge ||
+      !isPlayingLive ||
+      localFinishedAtMs !== null
+    ) {
       return;
     }
     const raw = input.trim();
@@ -723,64 +885,64 @@ export function OnlineBattleTab({
       return;
     }
 
+    const startAt = room.matchStartAtMs ?? getSyncedNowMs();
+
     if (normalized === currentChallenge.expectedCommand.toLowerCase()) {
       const nextCount = localIndex + 1;
-      const nowElapsed = Date.now() - startTimeRef.current;
+      const nowElapsed = Math.max(100, getSyncedNowMs() - startAt);
 
       if (nextCount >= totalCount) {
-        const finalLocal: BattlePlayerSnapshot = {
-          id: social.operatorCode,
-          name: social.nickname,
-          isLocal: true,
-          completedCount: nextCount,
-          errors: localErrors,
-          finishedAtMs: nowElapsed,
-          score: calculateBattleScore(nextCount, localErrors, totalCount, nowElapsed),
-          lastActionText: 'finalizou!',
-        };
-        localSnapRef.current = finalLocal;
+        const finalScore = calculateBattleScore(
+          nextCount,
+          localErrors,
+          totalCount,
+          nowElapsed
+        );
         setLocalIndex(nextCount);
         setLocalFinishedAtMs(nowElapsed);
         setElapsedMs(nowElapsed);
-        sessionRef.current?.send({type: 'finish', snapshot: finalLocal});
         pushLog('ok', `✔ ${raw} — Você finalizou em ${formatDurationMs(nowElapsed)}!`);
-
-        if (oppSnapRef.current.finishedAtMs !== null) {
-          finishMatchNow(finalLocal, oppSnapRef.current, false);
-        }
-      } else {
-        const updated: BattlePlayerSnapshot = {
-          id: social.operatorCode,
-          name: social.nickname,
-          isLocal: true,
+        void updatePlayerBattleProgress(room.code, myUid, {
           completedCount: nextCount,
           errors: localErrors,
-          finishedAtMs: null,
-          score: calculateBattleScore(nextCount, localErrors, totalCount, null),
-        };
-        localSnapRef.current = updated;
+          score: finalScore,
+          finishedAtMs: nowElapsed,
+        });
+      } else {
+        const nextScore = calculateBattleScore(
+          nextCount,
+          localErrors,
+          totalCount,
+          null
+        );
         setLocalIndex(nextCount);
-        sessionRef.current?.send({type: 'progress', snapshot: updated});
         pushLog('ok', `✔ ${raw} — Desafio ${nextCount}/${totalCount} concluído!`);
+        void updatePlayerBattleProgress(room.code, myUid, {
+          completedCount: nextCount,
+          errors: localErrors,
+          score: nextScore,
+          finishedAtMs: null,
+        });
       }
     } else {
       const nextErrors = localErrors + 1;
+      const nextScore = calculateBattleScore(
+        localIndex,
+        nextErrors,
+        totalCount,
+        null
+      );
       setLocalErrors(nextErrors);
-      const updated: BattlePlayerSnapshot = {
-        id: social.operatorCode,
-        name: social.nickname,
-        isLocal: true,
-        completedCount: localIndex,
-        errors: nextErrors,
-        finishedAtMs: null,
-        score: calculateBattleScore(localIndex, nextErrors, totalCount, null),
-      };
-      localSnapRef.current = updated;
-      sessionRef.current?.send({type: 'error_step', snapshot: updated});
       pushLog(
         'err',
         `✕ "${raw}" incorreto (-${BATTLE_SCORING.errorPenalty} pts). Digite "help" se precisar.`
       );
+      void updatePlayerBattleProgress(room.code, myUid, {
+        completedCount: localIndex,
+        errors: nextErrors,
+        score: nextScore,
+        finishedAtMs: null,
+      });
     }
 
     inputRef.current?.focus();
@@ -825,50 +987,17 @@ export function OnlineBattleTab({
     }
   };
 
-  // ================= COMMON PRIVACY & INCOMING CHALLENGE =================
   const privacyBanner = (
     <div className="text-[11px] leading-snug text-[#B8D4C2] border border-[#38BDF8]/25 bg-[#0C141C]/80 rounded-lg px-3 py-2 flex items-start gap-2">
       <Lock className="w-3.5 h-3.5 text-[#38BDF8] shrink-0 mt-0.5" aria-hidden="true" />
       <span>
-        Privacidade: nenhum dado pessoal além do apelido digitado é enviado. Conexão
-        direta entre os aparelhos (WebRTC/PeerJS), tudo fictício/simulado.
+        Salas em tempo real via Firebase Realtime Database. Apenas seu perfil de
+        operador, progresso da partida e XP são sincronizados. Tudo fictício/simulado.
       </span>
     </div>
   );
 
-  const incomingBanner = incomingChallenge && (
-    <div className="bento-card-amber p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-      <div className="min-w-0">
-        <div className="text-xs font-bold text-[#FBBF24]">
-          Desafio recebido!
-        </div>
-        <div className="text-sm font-bold text-[#E6F4EA] mt-0.5 truncate">
-          {incomingChallenge.identity.nickname}{' '}
-          <span className="text-xs font-normal text-[#8BA393]">
-            ({incomingChallenge.identity.rankName})
-          </span>
-        </div>
-      </div>
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={handleAcceptIncoming}
-          className="flex-1 sm:flex-initial min-h-[40px] px-4 rounded-lg bg-[#00FF88] text-[#061009] text-xs font-bold hover:bg-[#33FFA0]"
-        >
-          Aceitar
-        </button>
-        <button
-          type="button"
-          onClick={handleDeclineIncoming}
-          className="flex-1 sm:flex-initial min-h-[40px] px-4 rounded-lg border border-[#FF3B5C]/40 text-[#FF3B5C] text-xs font-semibold hover:bg-[#FF3B5C]/12"
-        >
-          Recusar
-        </button>
-      </div>
-    </div>
-  );
-
-  // ================= OFFLINE / NO WEBRTC =================
+  // ================= OFFLINE GATE =================
   if (!isOnline) {
     return (
       <div className="flex flex-col gap-4 animate-fade-in">
@@ -879,8 +1008,9 @@ export function OnlineBattleTab({
             Você está sem internet
           </h2>
           <p className="mt-1.5 text-xs sm:text-sm text-[#8BA393] max-w-md mx-auto">
-            A Batalha Online precisa de internet para conectar os dois aparelhos. Suas
-            15 missões, o Tutorial e a Batalha contra IA continuam funcionando offline!
+            A Batalha Online precisa de internet para sincronizar as salas em tempo
+            real. Suas 15 missões, o Tutorial e a Batalha contra IA continuam
+            funcionando offline!
           </p>
           <button
             type="button"
@@ -894,62 +1024,95 @@ export function OnlineBattleTab({
     );
   }
 
-  if (!webrtcOk) {
+  // ================= GOOGLE LOGIN GATE (ONLINE ONLY) =================
+  if (!account.user) {
     return (
       <div className="flex flex-col gap-4 animate-fade-in">
         {privacyBanner}
-        <section className="bento-card-red p-6 text-center">
-          <AlertTriangle className="w-8 h-8 text-[#FF3B5C] mx-auto" aria-hidden="true" />
-          <h2 className="mt-3 text-lg font-bold text-[#E6F4EA]">
-            Navegador sem suporte a WebRTC
-          </h2>
-          <p className="mt-1.5 text-xs sm:text-sm text-[#8BA393] max-w-md mx-auto">
-            {formatPeerError('no-webrtc').message}
-          </p>
-          <button
-            type="button"
-            onClick={onGoToAI}
-            className="mt-4 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#00FF88] text-[#061009] text-xs sm:text-sm font-bold hover:bg-[#33FFA0]"
-          >
-            Jogar contra IA
-          </button>
+        <section className="bento-card p-5 sm:p-6">
+          <div className="flex flex-col gap-2 mb-4">
+            <div className="text-xs font-bold text-[#38BDF8] inline-flex items-center gap-1.5">
+              <Swords className="w-4 h-4" aria-hidden="true" />
+              <span>Conta necessária apenas para o modo Online</span>
+            </div>
+            <h2 className="text-lg font-bold text-[#E6F4EA]">
+              Entre com Google para batalhar em tempo real
+            </h2>
+            <p className="text-xs sm:text-sm text-[#8BA393] leading-relaxed">
+              O login garante salas seguras em tempo real, presença verdadeira,
+              convites para amigos e registro único de XP e vitórias. Como convidado,
+              você continua jogando offline contra a IA, todas as 15 missões e o
+              Tutorial sem bloqueio!
+            </p>
+          </div>
+
+          <GoogleAccountCard
+            account={account}
+            variant="compact"
+            showGuestButton={false}
+            operatorCode={social.operatorCode}
+          />
+
+          <div className="mt-4 pt-3 border-t border-[#00FF88]/12 flex justify-end">
+            <button
+              type="button"
+              onClick={onGoToAI}
+              className="min-h-[42px] px-4 rounded-lg border border-[#00FF88]/30 text-[#00FF88] text-xs font-semibold hover:bg-[#00FF88]/10 transition-colors"
+            >
+              Continuar jogando contra IA (offline)
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ================= LOADING =================
+  if (screen === 'loading') {
+    return (
+      <div className="flex flex-col gap-4 animate-fade-in">
+        {privacyBanner}
+        <section className="cyber-card p-8 text-center">
+          <Loader2
+            className="w-8 h-8 text-[#00FF88] animate-spin mx-auto"
+            aria-hidden="true"
+          />
+          <h2 className="mt-3 text-base font-bold text-[#E6F4EA]">{loadingText}</h2>
+          <p className="mt-1 text-xs text-[#8BA393]">Aguarde um instante...</p>
         </section>
       </div>
     );
   }
 
   // ================= MENU =================
-  if (phase === 'menu') {
+  if (screen === 'menu' || !room) {
     return (
       <div className="flex flex-col gap-4 animate-fade-in">
         {privacyBanner}
-        {incomingBanner}
 
-        {errorInfo && (
+        {errorMsg && (
           <div className="rounded-xl border border-[#FF3B5C]/40 bg-[#FF3B5C]/10 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs text-[#E6F4EA]">
             <div className="flex items-start gap-2">
               <AlertTriangle
                 className="w-4 h-4 text-[#FF3B5C] shrink-0 mt-0.5"
                 aria-hidden="true"
               />
-              <span>{errorInfo.message}</span>
+              <span>{errorMsg}</span>
             </div>
-            {lastTargetCode &&
-              (errorInfo.kind === 'timeout' ||
-                errorInfo.kind === 'peer-unavailable') && (
-                <button
-                  type="button"
-                  onClick={() => handleJoinCode(lastTargetCode)}
-                  className="shrink-0 min-h-[36px] px-3 rounded-lg bg-[#FF3B5C] text-white font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#FF5773]"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Tentar de novo</span>
-                </button>
-              )}
+            {lastAttemptCode && (
+              <button
+                type="button"
+                onClick={() => void handleJoinRoom(lastAttemptCode)}
+                className="shrink-0 min-h-[36px] px-3 rounded-lg bg-[#FF3B5C] text-white font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#FF5773]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Tentar de novo</span>
+              </button>
+            )}
           </div>
         )}
 
-        {statusNote && !errorInfo && (
+        {statusNote && !errorMsg && (
           <div className="text-xs text-[#38BDF8] border border-[#38BDF8]/30 bg-[#38BDF8]/10 rounded-lg px-3 py-2">
             {statusNote}
           </div>
@@ -960,25 +1123,28 @@ export function OnlineBattleTab({
           <section className="lg:col-span-6 bento-card p-5 flex flex-col justify-between gap-4">
             <div>
               <div className="text-[11px] font-semibold text-[#00FF88]">
-                Você hospeda · sem backend
+                Sala sincronizada no banco
               </div>
               <h2 className="text-base font-bold text-[#E6F4EA] mt-1">
                 Criar sala de batalha
               </h2>
               <p className="text-xs text-[#8BA393] mt-1.5 leading-relaxed">
                 Gera um código curto <span className="text-[#E6F4EA]">RM-XXXXXX</span>{' '}
-                para enviar ao seu amigo. Os dois recebem a mesma sequência de 8
-                desafios.
+                para enviar ao seu amigo. Os dois recebem a mesma semente de 8 desafios
+                e contagem sincronizada pelo servidor.
               </p>
               <div className="mt-3 text-[11px] text-[#B8D4C2] space-y-1">
                 <div>• Vitória online: +{ONLINE_BATTLE_XP.win} XP</div>
                 <div>• Vitória por desistência: +{ONLINE_BATTLE_XP.forfeitWin} XP</div>
-                <div>• Empate: +{ONLINE_BATTLE_XP.draw} XP · Derrota: +{ONLINE_BATTLE_XP.loss} XP</div>
+                <div>
+                  • Empate: +{ONLINE_BATTLE_XP.draw} XP · Derrota: +
+                  {ONLINE_BATTLE_XP.loss} XP
+                </div>
               </div>
             </div>
             <button
               type="button"
-              onClick={handleCreateRoom}
+              onClick={() => void handleCreateRoom()}
               className="w-full min-h-[46px] px-4 py-2.5 rounded-lg bg-[#00FF88] text-[#061009] text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#33FFA0] transition-colors"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -990,15 +1156,15 @@ export function OnlineBattleTab({
           <section className="lg:col-span-6 bento-card p-5 flex flex-col justify-between gap-4">
             <div>
               <div className="text-[11px] font-semibold text-[#38BDF8]">
-                Entrar ou desafiar
+                Entrar com código
               </div>
               <h2 className="text-base font-bold text-[#E6F4EA] mt-1">
-                Entrar com código
+                Entrar em uma sala
               </h2>
               <p className="text-xs text-[#8BA393] mt-1.5 leading-relaxed">
-                Cole o código da sala (<span className="text-[#E6F4EA]">RM-XXXXXX</span>)
-                ou o código de operador de um amigo (
-                <span className="text-[#E6F4EA]">CW-XXXXXX</span>).
+                Digite o código <span className="text-[#E6F4EA]">RM-XXXXXX</span>{' '}
+                recebido do seu amigo ou desafie alguém salvo na aba Amigos para enviar
+                convite automático.
               </p>
               <div className="mt-3 flex flex-col sm:flex-row gap-2">
                 <input
@@ -1006,12 +1172,12 @@ export function OnlineBattleTab({
                   value={joinCodeInput}
                   onChange={(e) => {
                     setJoinCodeInput(e.target.value);
-                    setErrorInfo(null);
+                    setErrorMsg(null);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleJoinCode(joinCodeInput);
+                    if (e.key === 'Enter') void handleJoinRoom(joinCodeInput);
                   }}
-                  placeholder="RM-XXXXXX ou CW-XXXXXX"
+                  placeholder="RM-XXXXXX"
                   autoCapitalize="characters"
                   autoCorrect="off"
                   spellCheck={false}
@@ -1019,11 +1185,11 @@ export function OnlineBattleTab({
                 />
                 <button
                   type="button"
-                  onClick={() => handleJoinCode(joinCodeInput)}
+                  onClick={() => void handleJoinRoom(joinCodeInput)}
                   className="shrink-0 min-h-[44px] px-4 rounded-lg bg-[#38BDF8] text-[#061009] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#5CCAFA] transition-colors"
                 >
                   <Swords className="w-4 h-4" aria-hidden="true" />
-                  <span>Conectar</span>
+                  <span>Entrar</span>
                 </button>
               </div>
             </div>
@@ -1047,8 +1213,16 @@ export function OnlineBattleTab({
     );
   }
 
-  // ================= HOSTING / CONNECTING =================
-  if (phase === 'hosting' || phase === 'connecting') {
+  // Derived room player info
+  const isHost = room.hostUid === myUid;
+  const oppUid = isHost ? room.guestUid : room.hostUid;
+  const myPlayer = room.players?.[myUid] ?? null;
+  const oppPlayer = oppUid ? room.players?.[oppUid] ?? null : null;
+  const oppPresent = Boolean(oppUid && oppPlayer && !oppPlayer.left);
+  const currentRoundKey = `${room.code}#${room.matchRound}`;
+
+  // ================= ROOM: WAITING FOR OPPONENT =================
+  if (room.status === 'waiting' && !oppPresent) {
     return (
       <div className="flex flex-col gap-4 animate-fade-in">
         {privacyBanner}
@@ -1058,79 +1232,78 @@ export function OnlineBattleTab({
             aria-hidden="true"
           />
           <h2 className="mt-3 text-lg font-bold text-[#E6F4EA]">
-            {phase === 'hosting'
-              ? 'Aguardando amigo entrar na sala...'
-              : 'Conectando ao oponente...'}
+            Aguardando oponente entrar na sala...
           </h2>
-          {statusNote && (
-            <p className="mt-1.5 text-xs text-[#8BA393] max-w-md mx-auto">
-              {statusNote}
+
+          {inviteNote && (
+            <p className="mt-2 text-xs text-[#38BDF8] max-w-md mx-auto leading-relaxed">
+              {inviteNote}
             </p>
           )}
 
-          {phase === 'hosting' && roomCode && (
-            <div className="mt-5 max-w-xs mx-auto">
-              <div className="rounded-xl border border-[#00FF88]/40 bg-[#09120B] p-4">
-                <div className="text-[10.5px] text-[#8BA393] mb-1">
-                  Código da sala
-                </div>
-                <div className="text-3xl font-extrabold tracking-widest text-[#00FF88] select-all">
-                  {roomCode}
-                </div>
+          <div className="mt-5 max-w-xs mx-auto">
+            <div className="rounded-xl border border-[#00FF88]/40 bg-[#09120B] p-4">
+              <div className="text-[10.5px] text-[#8BA393] mb-1">
+                Código da sala
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyRoom}
-                  className="min-h-[42px] px-3 rounded-lg bg-[#00FF88] text-[#061009] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#33FFA0]"
-                >
-                  {copiedRoom ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Copiado!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Copiar</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleShareRoom}
-                  className="min-h-[42px] px-3 rounded-lg border border-[#00FF88]/35 text-[#00FF88] text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#00FF88]/10"
-                >
-                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Compartilhar</span>
-                </button>
+              <div className="text-3xl font-extrabold tracking-widest text-[#00FF88] select-all">
+                {room.code}
               </div>
             </div>
-          )}
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyRoom()}
+                className="min-h-[42px] px-3 rounded-lg bg-[#00FF88] text-[#061009] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#33FFA0]"
+              >
+                {copiedRoom ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copiado!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copiar</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareRoom()}
+                className="min-h-[42px] px-3 rounded-lg border border-[#00FF88]/35 text-[#00FF88] text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#00FF88]/10"
+              >
+                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Compartilhar</span>
+              </button>
+            </div>
+          </div>
 
           <button
             type="button"
-            onClick={handleCancelConnection}
+            onClick={() => void handleLeaveRoom()}
             className="mt-5 min-h-[40px] px-4 rounded-lg border border-[#8BA393]/30 text-[#8BA393] text-xs font-medium hover:text-[#E6F4EA]"
           >
-            Cancelar
+            Cancelar sala
           </button>
         </section>
       </div>
     );
   }
 
-  // ================= READY LOBBY =================
-  if (phase === 'ready-lobby') {
+  // ================= ROOM: READY LOBBY =================
+  if (room.status === 'waiting' && oppPresent && oppPlayer) {
+    const myReady = Boolean(myPlayer?.ready);
+    const oppReady = Boolean(oppPlayer.ready);
     return (
       <div className="flex flex-col gap-4 animate-fade-in">
         {privacyBanner}
         <section className="bento-card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-2 text-xs text-[#00FF88] font-semibold">
-            <span>Conectado via WebRTC P2P</span>
+            <span>Sala {room.code} · Pronto para batalhar</span>
             <button
               type="button"
-              onClick={handleLeaveRoom}
+              onClick={() => void handleLeaveRoom()}
               className="text-[#8BA393] hover:text-[#FF3B5C] inline-flex items-center gap-1"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1139,23 +1312,33 @@ export function OnlineBattleTab({
           </div>
 
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Local Player Card */}
+            {/* Local Player */}
             <div className="rounded-xl border border-[#00FF88]/30 bg-[#0A130C] p-4">
-              <div className="text-[11px] text-[#8BA393]">Você</div>
-              <div className="text-lg font-bold text-[#E6F4EA] mt-0.5 truncate">
-                {social.nickname}
-              </div>
-              <div className="text-xs text-[#00FF88] mt-0.5">
-                {rankInfo.current.name}
+              <div className="flex items-center gap-3 min-w-0">
+                <PlayerAvatar
+                  name={displayName}
+                  photoURL={localProfile.photoURL}
+                  accent="green"
+                  online={myPlayer?.connected !== false}
+                />
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[#8BA393]">Você</div>
+                  <div className="text-base font-bold text-[#E6F4EA] truncate">
+                    {displayName}
+                  </div>
+                  <div className="text-[11px] text-[#00FF88] tabular-nums truncate">
+                    {rankInfo.current.name} · {progress.xp} XP
+                  </div>
+                </div>
               </div>
               <div className="mt-3 text-xs font-semibold flex items-center gap-1.5">
-                {localReady ? (
+                {myReady ? (
                   <>
                     <CheckCircle2
                       className="w-4 h-4 text-[#00FF88]"
                       aria-hidden="true"
                     />
-                    <span className="text-[#00FF88]">Pronto!</span>
+                    <span className="text-[#00FF88]">Estou pronto!</span>
                   </>
                 ) : (
                   <span className="text-[#8BA393]">Aguardando confirmação</span>
@@ -1163,17 +1346,27 @@ export function OnlineBattleTab({
               </div>
             </div>
 
-            {/* Remote Player Card */}
+            {/* Opponent */}
             <div className="rounded-xl border border-[#FF3B5C]/30 bg-[#150D0F] p-4">
-              <div className="text-[11px] text-[#8BA393]">Oponente</div>
-              <div className="text-lg font-bold text-[#E6F4EA] mt-0.5 truncate">
-                {opponentIdentity?.nickname ?? 'Oponente'}
-              </div>
-              <div className="text-xs text-[#FF3B5C] mt-0.5">
-                {opponentIdentity?.rankName ?? '—'}
+              <div className="flex items-center gap-3 min-w-0">
+                <PlayerAvatar
+                  name={oppPlayer.displayName}
+                  photoURL={oppPlayer.photoURL}
+                  accent="red"
+                  online={oppPlayer.connected !== false && !oppPlayer.left}
+                />
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[#8BA393]">Oponente</div>
+                  <div className="text-base font-bold text-[#E6F4EA] truncate">
+                    {oppPlayer.displayName}
+                  </div>
+                  <div className="text-[11px] text-[#FF3B5C] tabular-nums truncate">
+                    {oppPlayer.rankName} · {oppPlayer.xp} XP
+                  </div>
+                </div>
               </div>
               <div className="mt-3 text-xs font-semibold flex items-center gap-1.5">
-                {opponentReady ? (
+                {oppReady ? (
                   <>
                     <CheckCircle2
                       className="w-4 h-4 text-[#00FF88]"
@@ -1190,17 +1383,19 @@ export function OnlineBattleTab({
 
           <button
             type="button"
-            onClick={handleToggleReady}
+            onClick={() => void handleToggleReady()}
             className={`mt-5 w-full min-h-[48px] px-5 py-3 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
-              localReady
+              myReady
                 ? 'border border-[#00FF88]/40 bg-[#00FF88]/12 text-[#00FF88]'
                 : 'bg-[#00FF88] text-[#061009] hover:bg-[#33FFA0]'
             }`}
           >
             <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
             <span>
-              {localReady
-                ? 'Estou pronto! (aguardando oponente)'
+              {myReady
+                ? oppReady
+                  ? 'Iniciando contagem...'
+                  : 'Estou pronto! (aguardando oponente)'
                 : 'Estou pronto'}
             </span>
           </button>
@@ -1209,28 +1404,17 @@ export function OnlineBattleTab({
     );
   }
 
-  // ================= COUNTDOWN =================
-  if (phase === 'countdown') {
-    return (
-      <div className="cyber-card min-h-[340px] flex flex-col items-center justify-center p-8 text-center animate-fade-in">
-        <div className="text-xs text-[#8BA393]">
-          {social.nickname} vs {opponentIdentity?.nickname ?? 'Oponente'}
-        </div>
-        <div
-          key={countdown}
-          className="mt-4 text-7xl sm:text-8xl font-extrabold text-[#00FF88] tabular-nums animate-fade-in"
-        >
-          {countdown > 0 ? countdown : 'VAI!'}
-        </div>
-        <p className="mt-4 text-xs sm:text-sm text-[#B8D4C2] max-w-sm">
-          Modo treino: mesma sequência de 8 desafios para os dois. Digite os comandos!
-        </p>
-      </div>
+  // ================= ROOM: FINISHED / ABANDONED =================
+  if (
+    (room.status === 'finished' || room.status === 'abandoned' || roundKeyRendered === currentRoundKey) &&
+    result
+  ) {
+    const myRematch = Boolean(myPlayer?.rematchReady);
+    const oppRematch = Boolean(oppPlayer?.rematchReady);
+    const canRematch = Boolean(
+      oppPlayer && !oppPlayer.left && room.status !== 'abandoned'
     );
-  }
 
-  // ================= FINISHED =================
-  if (phase === 'finished' && result) {
     const winTitle = result.forfeit
       ? 'Vitória por desistência!'
       : result.winner === 'local'
@@ -1255,25 +1439,30 @@ export function OnlineBattleTab({
       <div className="flex flex-col gap-4 animate-fade-in">
         <section className={`${cardStyle} p-6 text-center`}>
           <div className="text-xs text-[#8BA393]">
-            Resultado Online · {result.opponent.name}
+            Sala {room.code} · Rodada {room.matchRound} · {result.opponent.name}
           </div>
           <h2 className={`mt-2 text-3xl sm:text-4xl font-extrabold ${winColor}`}>
             {winTitle}
           </h2>
           {result.forfeit && (
             <p className="mt-1 text-xs text-[#B8D4C2]">
-              O oponente desconectou no meio da batalha.
+              O oponente saiu ou desconectou durante a batalha.
             </p>
           )}
-          <div className="mt-2 text-sm font-bold text-[#00FF88] tabular-nums">
-            +{result.xpEarned} XP
+          <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm tabular-nums">
+            <span className="font-bold text-[#00FF88]">+{result.xpEarned} XP</span>
+            {result.isNewBestTime && (
+              <span className="text-[#FBBF24] font-semibold">
+                Novo melhor tempo!
+              </span>
+            )}
           </div>
         </section>
 
         <section className="cyber-card overflow-hidden">
           <div className="grid grid-cols-3 text-center text-[11px] font-semibold text-[#8BA393] border-b border-[#00FF88]/15 bg-[#0C120D] py-2.5 px-2">
             <div>Critério</div>
-            <div className="text-[#00FF88] truncate">{social.nickname}</div>
+            <div className="text-[#00FF88] truncate">{displayName}</div>
             <div className="text-[#FF3B5C] truncate">{result.opponent.name}</div>
           </div>
           {[
@@ -1301,7 +1490,9 @@ export function OnlineBattleTab({
               opp:
                 result.opponent.finishedAtMs !== null
                   ? formatDurationMs(result.opponent.finishedAtMs)
-                  : 'Desconectado',
+                  : result.forfeit
+                    ? 'Desconectado'
+                    : '—',
             },
           ].map((row) => (
             <div
@@ -1316,23 +1507,23 @@ export function OnlineBattleTab({
         </section>
 
         <div className="flex flex-col sm:flex-row gap-3">
-          {!opponentLeft && (
+          {canRematch && (
             <button
               type="button"
-              onClick={handleRequestRematch}
+              onClick={() => void handleToggleRematch()}
               className={`flex-1 min-h-[46px] px-5 py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
-                localRematchReady
+                myRematch
                   ? 'border border-[#00FF88]/45 bg-[#00FF88]/12 text-[#00FF88]'
                   : 'bg-[#00FF88] text-[#061009] hover:bg-[#33FFA0]'
               }`}
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
               <span>
-                {localRematchReady
-                  ? opponentRematchReady
+                {myRematch
+                  ? oppRematch
                     ? 'Iniciando revanche...'
                     : 'Revanche pedida (aguardando amigo)'
-                  : opponentRematchReady
+                  : oppRematch
                     ? 'Aceitar revanche!'
                     : 'Revanche'}
               </span>
@@ -1340,8 +1531,8 @@ export function OnlineBattleTab({
           )}
           <button
             type="button"
-            onClick={handleLeaveRoom}
-            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-lg border border-[#00FF88]/30 text-[#E6F4EA] text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#00FF88]/10"
+            onClick={() => void handleLeaveRoom()}
+            className="flex-1 sm:flex-initial min-h-[46px] px-5 py-2.5 rounded-lg border border-[#8BA393]/30 text-[#E6F4EA] text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#0F1611] transition-colors"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             <span>Sair da sala</span>
@@ -1351,9 +1542,33 @@ export function OnlineBattleTab({
     );
   }
 
-  // ================= PLAYING =================
+  // ================= ROOM: SYNCHRONIZED COUNTDOWN =================
+  if (room.status === 'countdown' && countdownRemainingMs > 0) {
+    const countNum = Math.ceil(countdownRemainingMs / 1000);
+    return (
+      <div className="cyber-card min-h-[340px] flex flex-col items-center justify-center p-8 text-center animate-fade-in">
+        <div className="text-xs text-[#8BA393]">
+          Sala {room.code} · {displayName} vs {oppPlayer?.displayName ?? 'Oponente'}
+        </div>
+        <div
+          key={countNum}
+          className="mt-4 text-7xl sm:text-8xl font-extrabold text-[#00FF88] tabular-nums animate-fade-in"
+        >
+          {countNum > 0 ? countNum : 'VAI!'}
+        </div>
+        <p className="mt-4 text-xs sm:text-sm text-[#B8D4C2] max-w-sm">
+          Largada sincronizada! Mesma sequência de {totalCount} desafios para os dois.
+        </p>
+      </div>
+    );
+  }
+
+  // ================= ROOM: PLAYING =================
+  const oppDone = oppPlayer?.completedCount ?? 0;
+  const oppErr = oppPlayer?.errors ?? 0;
+  const oppScore = oppPlayer?.score ?? 0;
   const myPct = Math.round((localIndex / totalCount) * 100);
-  const oppPct = Math.round((opponentSnap.completedCount / totalCount) * 100);
+  const oppPct = Math.round((oppDone / totalCount) * 100);
 
   return (
     <div className="flex flex-col gap-3 animate-fade-in">
@@ -1362,10 +1577,12 @@ export function OnlineBattleTab({
           <div className="flex items-center gap-2 text-xs font-bold text-[#E6F4EA] tabular-nums">
             <Timer className="w-4 h-4 text-[#00FF88]" aria-hidden="true" />
             <span>{formatDurationMs(elapsedMs)}</span>
+            <span className="text-[#8BA393] font-normal">· {room.code}</span>
           </div>
           <button
             type="button"
-            onClick={handleLeaveRoom}
+            onClick={() => void handleLeaveRoom()}
+            aria-label="Sair da sala"
             className="text-[11px] text-[#8BA393] hover:text-[#FF3B5C] inline-flex items-center gap-1 px-2 py-1 rounded min-h-[30px]"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1377,7 +1594,7 @@ export function OnlineBattleTab({
           <div>
             <div className="flex items-center justify-between text-xs mb-1 gap-2">
               <span className="font-bold text-[#00FF88] truncate">
-                {social.nickname}
+                {displayName}
               </span>
               <span className="tabular-nums text-[#E6F4EA] shrink-0">
                 {localIndex}/{totalCount} · {localScore} pts ·{' '}
@@ -1395,11 +1612,11 @@ export function OnlineBattleTab({
           <div>
             <div className="flex items-center justify-between text-xs mb-1 gap-2">
               <span className="font-bold text-[#FF3B5C] truncate">
-                {opponentSnap.name}
+                {oppPlayer?.displayName ?? 'Oponente'}
               </span>
               <span className="tabular-nums text-[#E6F4EA] shrink-0">
-                {opponentSnap.completedCount}/{totalCount} · {opponentSnap.score} pts ·{' '}
-                <span className="text-[#FF3B5C]">{opponentSnap.errors} err</span>
+                {oppDone}/{totalCount} · {oppScore} pts ·{' '}
+                <span className="text-[#FF3B5C]">{oppErr} err</span>
               </span>
             </div>
             <div className="h-2 rounded-full bg-[#241418] overflow-hidden">
@@ -1418,12 +1635,12 @@ export function OnlineBattleTab({
             className="w-6 h-6 text-[#00FF88] animate-spin mx-auto"
             aria-hidden="true"
           />
-          <div className="mt-2 text-sm font-bold text-[#E6F4EA]">
+          <h2 className="mt-2 text-base font-bold text-[#E6F4EA]">
             Você terminou em {formatDurationMs(localFinishedAtMs)}!
-          </div>
-          <p className="text-xs text-[#8BA393] mt-1">
-            Aguardando {opponentSnap.name} finalizar para revelar o vencedor nos dois
-            aparelhos...
+          </h2>
+          <p className="mt-1 text-xs text-[#B8D4C2]">
+            Aguardando {oppPlayer?.displayName ?? 'o oponente'} finalizar ({oppDone}/
+            {totalCount})...
           </p>
         </section>
       ) : (
@@ -1485,8 +1702,8 @@ export function OnlineBattleTab({
             ref={inputRef}
             id="online-battle-command-input"
             type="text"
-            value={input}
             disabled={localFinishedAtMs !== null}
+            value={input}
             onChange={(e) => {
               setInput(e.target.value);
               setHistoryIndex(-1);
@@ -1503,7 +1720,7 @@ export function OnlineBattleTab({
             type="submit"
             disabled={localFinishedAtMs !== null}
             aria-label="Enviar comando na batalha online"
-            className="shrink-0 min-h-[40px] px-3 rounded-lg bg-[#00FF88] text-[#061009] font-semibold text-xs flex items-center gap-1.5 hover:bg-[#33FFA0] disabled:opacity-50 transition-colors"
+            className="shrink-0 min-h-[40px] px-3 rounded-lg bg-[#00FF88] text-[#061009] font-semibold text-xs flex items-center gap-1.5 hover:bg-[#33FFA0] transition-colors disabled:opacity-45"
           >
             <CornerDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Enviar</span>

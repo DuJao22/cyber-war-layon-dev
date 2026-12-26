@@ -30,9 +30,30 @@ import {
   getMission5EventText,
 } from './lib/commandEngine';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
+import {useAuthAccount} from './hooks/useAuthAccount';
+import {
+  pushProgressToCloud,
+  removeCloudFriend,
+  saveCloudFriend,
+  startPresence,
+  subscribeToFriendProfiles,
+  syncProfileAndProgressOnLogin,
+} from './lib/cloudSync';
+import type {CloudUserProfile} from './lib/cloudSync';
+import {
+  loadSocialState,
+  saveSocialState,
+} from './lib/battle/socialStorage';
+import type {FriendEntry, SocialState} from './lib/battle/socialStorage';
 import type {BattleMatchResult} from './lib/battle/types';
+import {
+  deleteBattleInvite,
+  subscribeMyInvites,
+} from './lib/battle/rtdbRoomService';
+import type {BattleInvite} from './lib/battle/rtdbRoomService';
 import {Layout} from './components/Layout';
 import {ToastStack} from './components/ToastStack';
+import {InviteBanner} from './components/InviteBanner';
 import {MissionCompleteModal} from './components/MissionCompleteModal';
 import {
   OnboardingPresentation,
@@ -62,7 +83,22 @@ function createWelcomeEntries(): TerminalEntry[] {
 export default function App() {
   const [progress, setProgress] = useState<GameProgress>(() => loadProgress());
   const progressRef = useRef<GameProgress>(progress);
+  const [social, setSocial] = useState<SocialState>(() => loadSocialState());
+  const socialRef = useRef<SocialState>(social);
+  const [friendProfiles, setFriendProfiles] = useState<
+    Record<string, CloudUserProfile>
+  >({});
+  const [incomingInvites, setIncomingInvites] = useState<BattleInvite[]>([]);
+  const [battleInitialSubTab, setBattleInitialSubTab] = useState<
+    'ai' | 'online' | 'friends'
+  >('ai');
+  const [pendingJoinRoomCode, setPendingJoinRoomCode] = useState<string | null>(
+    null
+  );
   const isOnline = useOnlineStatus();
+  const account = useAuthAccount();
+  const syncedUidRef = useRef<string | null>(null);
+  const pushTimerRef = useRef<number | null>(null);
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>(() =>
     createWelcomeEntries()
@@ -110,6 +146,11 @@ export default function App() {
     saveProgress(progress);
   }, [progress]);
 
+  useEffect(() => {
+    socialRef.current = social;
+    saveSocialState(social);
+  }, [social]);
+
   const commitProgress = useCallback((next: GameProgress) => {
     progressRef.current = next;
     setProgress(next);
@@ -134,6 +175,175 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Real presence + one-time non-destructive cloud merge on login
+  useEffect(() => {
+    const user = account.user;
+    if (!user) {
+      syncedUidRef.current = null;
+      setFriendProfiles({});
+      return;
+    }
+
+    const stopPresence = startPresence(user.uid);
+
+    if (syncedUidRef.current !== user.uid) {
+      syncedUidRef.current = user.uid;
+      account.setSyncStatus('syncing');
+      syncProfileAndProgressOnLogin(user, progressRef.current, socialRef.current)
+        .then((res) => {
+          commitProgress(res.mergedProgress);
+          setSocial((prev) => ({
+            ...prev,
+            operatorCode: res.operatorCode,
+            friends: res.mergedFriends,
+            nickname:
+              prev.nickname === 'Operador' && user.displayName
+                ? user.displayName.trim().slice(0, 20)
+                : prev.nickname,
+          }));
+          account.setSyncStatus('synced');
+          if (res.didDownload) {
+            pushToast(
+              'Progresso restaurado da nuvem',
+              `${res.mergedProgress.xp} XP · ${res.mergedProgress.completedMissions.length} missões sincronizadas.`,
+              'green'
+            );
+          } else {
+            pushToast(
+              'Conta Google conectada',
+              'Progresso e amigos sincronizados com a nuvem.',
+              'green'
+            );
+          }
+        })
+        .catch(() => {
+          account.setSyncStatus('error');
+        });
+    }
+
+    return () => {
+      stopPresence();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account.user?.uid]);
+
+  // Debounced cloud progress push when XP / missions / achievements / battles change
+  useEffect(() => {
+    const user = account.user;
+    if (!user || !isOnline || syncedUidRef.current !== user.uid) return;
+    if (pushTimerRef.current !== null) {
+      window.clearTimeout(pushTimerRef.current);
+    }
+    pushTimerRef.current = window.setTimeout(() => {
+      account.setSyncStatus('syncing');
+      pushProgressToCloud(user, progressRef.current, socialRef.current.operatorCode)
+        .then(() => {
+          account.setSyncStatus('synced');
+        })
+        .catch(() => {
+          account.setSyncStatus('error');
+        });
+    }, 1200);
+
+    return () => {
+      if (pushTimerRef.current !== null) {
+        window.clearTimeout(pushTimerRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    account.user?.uid,
+    isOnline,
+    progress.xp,
+    progress.completedMissions.length,
+    progress.unlockedAchievements.length,
+    progress.battlePlayed,
+    progress.commandsExecuted,
+    social.operatorCode,
+  ]);
+
+  // Live RTDB presence subscriptions for friends linked to Google accounts
+  useEffect(() => {
+    if (!account.user || !isOnline) {
+      setFriendProfiles({});
+      return;
+    }
+    return subscribeToFriendProfiles(social.friends, (profiles) => {
+      setFriendProfiles(profiles);
+    });
+  }, [account.user, isOnline, social.friends]);
+
+  // Global real-time battle invites listener (users/{uid}/invites)
+  useEffect(() => {
+    if (!account.user || !isOnline) {
+      setIncomingInvites([]);
+      return;
+    }
+    return subscribeMyInvites(account.user.uid, (invites) => {
+      setIncomingInvites(invites);
+    });
+  }, [account.user, isOnline]);
+
+  const handleUpdateNickname = useCallback((nickname: string) => {
+    setSocial((prev) => ({...prev, nickname}));
+  }, []);
+
+  const handleAddFriend = useCallback(
+    (entry: Omit<FriendEntry, 'id' | 'addedAt'>) => {
+      const friend: FriendEntry = {
+        ...entry,
+        id: `fr-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+        addedAt: new Date().toISOString(),
+      };
+      setSocial((prev) => ({...prev, friends: [friend, ...prev.friends]}));
+      if (account.user) {
+        void saveCloudFriend(account.user.uid, friend).catch(() => {
+          // remains saved locally
+        });
+      }
+    },
+    [account.user]
+  );
+
+  const handleRemoveFriend = useCallback(
+    (id: string) => {
+      const target = socialRef.current.friends.find((f) => f.id === id);
+      setSocial((prev) => ({
+        ...prev,
+        friends: prev.friends.filter((f) => f.id !== id),
+      }));
+      if (account.user && target) {
+        void removeCloudFriend(account.user.uid, target.code).catch(() => {
+          // ignore transient error
+        });
+      }
+    },
+    [account.user]
+  );
+
+  const handleAcceptInvite = useCallback(
+    (invite: BattleInvite) => {
+      if (account.user) {
+        void deleteBattleInvite(account.user.uid, invite.id);
+      }
+      setIncomingInvites((prev) => prev.filter((i) => i.id !== invite.id));
+      setBattleInitialSubTab('online');
+      setPendingJoinRoomCode(invite.roomCode);
+      setActiveView('battle');
+    },
+    [account.user]
+  );
+
+  const handleDeclineInvite = useCallback(
+    (invite: BattleInvite) => {
+      if (account.user) {
+        void deleteBattleInvite(account.user.uid, invite.id);
+      }
+      setIncomingInvites((prev) => prev.filter((i) => i.id !== invite.id));
+    },
+    [account.user]
+  );
 
   const appendTerminalEntries = useCallback(
     (items: Array<{type: TerminalEntry['type']; text: string}>) => {
@@ -694,6 +904,8 @@ export default function App() {
         {activeView === 'dashboard' && (
           <DashboardView
             progress={progress}
+            account={account}
+            operatorCode={social.operatorCode}
             isOnline={isOnline}
             onStartMission={handleStartMission}
             onNavigate={setActiveView}
@@ -718,7 +930,16 @@ export default function App() {
         {activeView === 'battle' && (
           <BattleView
             progress={progress}
+            account={account}
+            social={social}
+            friendProfiles={friendProfiles}
             isOnline={isOnline}
+            initialSubTab={battleInitialSubTab}
+            pendingJoinRoomCode={pendingJoinRoomCode}
+            onClearPendingJoinRoomCode={() => setPendingJoinRoomCode(null)}
+            onUpdateNickname={handleUpdateNickname}
+            onAddFriend={handleAddFriend}
+            onRemoveFriend={handleRemoveFriend}
             onFinishBattle={handleFinishBattle}
             onExitToDashboard={() => setActiveView('dashboard')}
           />
@@ -749,12 +970,20 @@ export default function App() {
         {activeView === 'profile' && (
           <ProfileView
             progress={progress}
+            account={account}
+            operatorCode={social.operatorCode}
             onResetProgress={handleResetProgress}
           />
         )}
       </Layout>
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+      <InviteBanner
+        invites={incomingInvites}
+        onAccept={handleAcceptInvite}
+        onDecline={handleDeclineInvite}
+      />
 
       <OnboardingPresentation
         open={presentationOpen}

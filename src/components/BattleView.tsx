@@ -33,10 +33,8 @@ import {
   getBattleXpReward,
   getDifficultyProfile,
 } from '../lib/battle/scoring';
-import {
-  loadSocialState,
-  saveSocialState,
-} from '../lib/battle/socialStorage';
+import type {AuthAccountController} from '../hooks/useAuthAccount';
+import type {CloudUserProfile} from '../lib/cloudSync';
 import type {FriendEntry, SocialState} from '../lib/battle/socialStorage';
 import type {
   BattleChallenge,
@@ -59,7 +57,16 @@ interface BattleLogItem {
 
 interface BattleViewProps {
   progress: GameProgress;
+  account: AuthAccountController;
+  social: SocialState;
+  friendProfiles: Record<string, CloudUserProfile>;
   isOnline: boolean;
+  initialSubTab?: BattleSubTab;
+  pendingJoinRoomCode?: string | null;
+  onClearPendingJoinRoomCode?: () => void;
+  onUpdateNickname: (nickname: string) => void;
+  onAddFriend: (entry: Omit<FriendEntry, 'id' | 'addedAt'>) => void;
+  onRemoveFriend: (id: string) => void;
   onFinishBattle: (result: BattleMatchResult) => void;
   onExitToDashboard: () => void;
 }
@@ -82,50 +89,34 @@ function createInitialOpponentSnapshot(
 
 export function BattleView({
   progress,
+  account,
+  social,
+  friendProfiles,
   isOnline,
+  initialSubTab,
+  pendingJoinRoomCode = null,
+  onClearPendingJoinRoomCode,
+  onUpdateNickname,
+  onAddFriend,
+  onRemoveFriend,
   onFinishBattle,
   onExitToDashboard,
 }: BattleViewProps) {
-  const [subTab, setSubTab] = useState<BattleSubTab>('ai');
-  const [social, setSocial] = useState<SocialState>(() => loadSocialState());
-  const [codeRegeneratedNotice, setCodeRegeneratedNotice] = useState<string | null>(
-    null
-  );
+  const [subTab, setSubTab] = useState<BattleSubTab>(initialSubTab ?? 'ai');
   const [pendingFriendChallenge, setPendingFriendChallenge] =
     useState<FriendEntry | null>(null);
 
-  // Sync social state to localStorage whenever edited
   useEffect(() => {
-    saveSocialState(social);
-  }, [social]);
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
-  const handleUpdateNickname = (nickname: string) => {
-    setSocial((prev) => ({...prev, nickname}));
-  };
-
-  const handleAddFriend = (code: string, name: string) => {
-    const entry: FriendEntry = {
-      id: `fr-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
-      code,
-      name,
-      addedAt: new Date().toISOString(),
-    };
-    setSocial((prev) => ({...prev, friends: [entry, ...prev.friends]}));
-  };
-
-  const handleRemoveFriend = (id: string) => {
-    setSocial((prev) => ({
-      ...prev,
-      friends: prev.friends.filter((f) => f.id !== id),
-    }));
-  };
-
-  const handleRegenerateOperatorCode = (newCode: string) => {
-    setSocial((prev) => ({...prev, operatorCode: newCode}));
-    setCodeRegeneratedNotice(
-      `Seu código anterior já estava em uso no broker público. Novo código salvo: ${newCode}`
-    );
-  };
+  useEffect(() => {
+    if (pendingJoinRoomCode) {
+      setSubTab('online');
+    }
+  }, [pendingJoinRoomCode]);
 
   const handleChallengeFriend = (friend: FriendEntry) => {
     setPendingFriendChallenge(friend);
@@ -448,7 +439,7 @@ export function BattleView({
         <div>
           <div className="flex items-center gap-2 text-xs text-[#FF3B5C] font-semibold">
             <Swords className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Arena de Treino · IA offline &amp; WebRTC P2P</span>
+            <span>Arena de Treino · IA offline &amp; Realtime DB</span>
           </div>
           <h1 className="text-2xl font-bold text-[#E6F4EA] mt-1">
             Batalha &amp; Amigos
@@ -512,12 +503,14 @@ export function BattleView({
       <div className="flex flex-col gap-5 animate-fade-in">
         {tabHeader}
         <FriendsTab
+          account={account}
           social={social}
+          friendProfiles={friendProfiles}
           isOnline={isOnline}
-          codeRegeneratedNotice={codeRegeneratedNotice}
-          onUpdateNickname={handleUpdateNickname}
-          onAddFriend={handleAddFriend}
-          onRemoveFriend={handleRemoveFriend}
+          codeRegeneratedNotice={null}
+          onUpdateNickname={onUpdateNickname}
+          onAddFriend={onAddFriend}
+          onRemoveFriend={onRemoveFriend}
           onChallengeFriend={handleChallengeFriend}
         />
       </div>
@@ -531,11 +524,14 @@ export function BattleView({
         {tabHeader}
         <OnlineBattleTab
           progress={progress}
+          account={account}
           social={social}
+          friendProfiles={friendProfiles}
           isOnline={isOnline}
           pendingFriendChallenge={pendingFriendChallenge}
           onClearPendingFriendChallenge={() => setPendingFriendChallenge(null)}
-          onRegenerateOperatorCode={handleRegenerateOperatorCode}
+          pendingJoinRoomCode={pendingJoinRoomCode}
+          onClearPendingJoinRoomCode={() => onClearPendingJoinRoomCode?.()}
           onFinishBattle={onFinishBattle}
           onGoToFriends={() => setSubTab('friends')}
           onGoToAI={() => setSubTab('ai')}

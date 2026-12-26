@@ -2,9 +2,14 @@ export interface FriendEntry {
   id: string;
   /** Visible short code (CW-XXXXXX) */
   code: string;
-  /** Display name saved locally by the user */
+  /** Display name saved locally or pulled from Google profile */
   name: string;
   addedAt: string;
+  /** Optional Firebase Auth UID when linked to a cloud profile */
+  uid?: string;
+  photoURL?: string | null;
+  rankName?: string;
+  xp?: number;
 }
 
 export interface SocialState {
@@ -118,6 +123,12 @@ export function loadSocialState(): SocialState {
               typeof item.addedAt === 'string'
                 ? item.addedAt
                 : new Date().toISOString(),
+            ...(typeof item.uid === 'string' ? {uid: item.uid} : {}),
+            ...(item.photoURL !== undefined ? {photoURL: item.photoURL} : {}),
+            ...(typeof item.rankName === 'string' ? {rankName: item.rankName} : {}),
+            ...(typeof item.xp === 'number' && Number.isFinite(item.xp)
+              ? {xp: Math.max(0, Math.floor(item.xp))}
+              : {}),
           }))
       : [];
 
